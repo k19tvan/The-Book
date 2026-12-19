@@ -20,6 +20,20 @@ import {
   SAMPLE_HIGHLIGHTS,
   SAMPLE_SESSIONS,
 } from "@/data/sampleBooks";
+import {
+  clearQueue,
+  fetchRemoteDocs,
+  fetchRemoteFile,
+  flushQueue,
+  getToken,
+  isQueued,
+  onceOnline,
+  queueOp,
+  registerLocalReader,
+  syncEnabled,
+  wipeRemote,
+  type SyncStore,
+} from "@/lib/sync";
 
 interface FolioDBSchema extends DBSchema {
   books: {
@@ -231,6 +245,7 @@ export async function loadAllData(): Promise<HydratedStore> {
 export async function putBook(book: Book): Promise<void> {
   const db = await getDB();
   await db.put("books", book);
+  queueOp("books", book.id, "put");
 }
 
 export async function deleteBookRecord(bookId: string): Promise<void> {
@@ -254,26 +269,32 @@ export async function deleteBookRecord(bookId: string): Promise<void> {
     .index("by-book")
     .getAllKeys(bookId);
   for (const k of hlKeys) await tx.objectStore("highlights").delete(k);
+  const removed: Array<[SyncStore, string]> = [["books", bookId]];
+  hlKeys.forEach((k) => removed.push(["highlights", k]));
 
   const bmKeys = await tx
     .objectStore("bookmarks")
     .index("by-book")
     .getAllKeys(bookId);
   for (const k of bmKeys) await tx.objectStore("bookmarks").delete(k);
+  bmKeys.forEach((k) => removed.push(["bookmarks", k]));
 
   const fcKeys = await tx
     .objectStore("flashcards")
     .index("by-book")
     .getAllKeys(bookId);
   for (const k of fcKeys) await tx.objectStore("flashcards").delete(k);
+  fcKeys.forEach((k) => removed.push(["flashcards", k]));
 
   const stKeys = await tx
     .objectStore("savedTranslations")
     .index("by-book")
     .getAllKeys(bookId);
   for (const k of stKeys) await tx.objectStore("savedTranslations").delete(k);
+  stKeys.forEach((k) => removed.push(["savedTranslations", k]));
 
   await tx.done;
+  removed.forEach(([store, id]) => queueOp(store, id, "del"));
 }
 
 export async function putBookFile(
@@ -283,73 +304,96 @@ export async function putBookFile(
 ): Promise<void> {
   const db = await getDB();
   await db.put("bookFiles", { bookId, mimeType, data });
+  queueOp("bookFiles", bookId, "put");
 }
 
 export async function getBookFile(
   bookId: string
 ): Promise<{ bookId: string; mimeType: string; data: ArrayBuffer } | undefined> {
   const db = await getDB();
-  return db.get("bookFiles", bookId);
+  const local = await db.get("bookFiles", bookId);
+  if (local || !syncEnabled || !getToken()) return local;
+  try {
+    const remote = await fetchRemoteFile(bookId);
+    if (!remote) return undefined;
+    const record = { bookId, mimeType: remote.mimeType, data: remote.data };
+    await db.put("bookFiles", record);
+    return record;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function putHighlight(hl: Highlight): Promise<void> {
   const db = await getDB();
   await db.put("highlights", hl);
+  queueOp("highlights", hl.id, "put");
 }
 
 export async function deleteHighlightRecord(id: string): Promise<void> {
   const db = await getDB();
   await db.delete("highlights", id);
+  queueOp("highlights", id, "del");
 }
 
 export async function putBookmark(bm: Bookmark): Promise<void> {
   const db = await getDB();
   await db.put("bookmarks", bm);
+  queueOp("bookmarks", bm.id, "put");
 }
 
 export async function deleteBookmarkRecord(id: string): Promise<void> {
   const db = await getDB();
   await db.delete("bookmarks", id);
+  queueOp("bookmarks", id, "del");
 }
 
 export async function putFlashcard(fc: Flashcard): Promise<void> {
   const db = await getDB();
   await db.put("flashcards", fc);
+  queueOp("flashcards", fc.id, "put");
 }
 
 export async function deleteFlashcardRecord(id: string): Promise<void> {
   const db = await getDB();
   await db.delete("flashcards", id);
+  queueOp("flashcards", id, "del");
 }
 
 export async function putSession(session: ReadingSession): Promise<void> {
   const db = await getDB();
   await db.put("sessions", session);
+  queueOp("sessions", session.id, "put");
 }
 
 export async function putConversation(conv: AIConversation): Promise<void> {
   const db = await getDB();
   await db.put("conversations", conv);
+  queueOp("conversations", conv.id, "put");
 }
 
 export async function deleteConversationRecord(id: string): Promise<void> {
   const db = await getDB();
   await db.delete("conversations", id);
+  queueOp("conversations", id, "del");
 }
 
 export async function putCollection(col: Collection): Promise<void> {
   const db = await getDB();
   await db.put("collections", col);
+  queueOp("collections", col.id, "put");
 }
 
 export async function deleteCollectionRecord(id: string): Promise<void> {
   const db = await getDB();
   await db.delete("collections", id);
+  queueOp("collections", id, "del");
 }
 
 export async function putSettings(settings: AppSettings): Promise<void> {
   const db = await getDB();
   await db.put("settings", settings);
+  queueOp("settings", settings.id, "put");
 }
 
 export async function putSavedTranslation(
@@ -357,11 +401,13 @@ export async function putSavedTranslation(
 ): Promise<void> {
   const db = await getDB();
   await db.put("savedTranslations", item);
+  queueOp("savedTranslations", item.id, "put");
 }
 
 export async function deleteSavedTranslationRecord(id: string): Promise<void> {
   const db = await getDB();
   await db.delete("savedTranslations", id);
+  queueOp("savedTranslations", id, "del");
 }
 
 export async function resetToSampleData(): Promise<HydratedStore> {
@@ -381,7 +427,9 @@ export async function resetToSampleData(): Promise<HydratedStore> {
   const tx = db.transaction([...stores], "readwrite");
   await Promise.all(stores.map((s) => tx.objectStore(s).clear()));
   await tx.done;
-  return loadAllData();
+  const data = await loadAllData();
+  await replaceRemoteWithLocal(db);
+  return data;
 }
 
 export async function importBackupSnapshot(
@@ -412,5 +460,128 @@ export async function importBackupSnapshot(
     tx.objectStore("settings").put({ ...DEFAULT_SETTINGS, ...snapshot.settings, id: "app-settings" }),
   ]);
   await tx.done;
-  return loadAllData();
+  const data = await loadAllData();
+  await replaceRemoteWithLocal(db);
+  return data;
+}
+
+/* ------------------------------ server sync ------------------------------ */
+
+const DOC_STORES = [
+  "books",
+  "highlights",
+  "bookmarks",
+  "flashcards",
+  "sessions",
+  "conversations",
+  "collections",
+  "settings",
+  "savedTranslations",
+] as const;
+
+const OWNER_KEY = "folio-sync-owner";
+const initKey = (userId: string) => `folio-sync-init:${userId}`;
+
+type UntypedDB = IDBPDatabase<unknown>;
+
+registerLocalReader({
+  async getDoc(store, id) {
+    const db = (await getDB()) as unknown as UntypedDB;
+    return db.get(store, id);
+  },
+  async getFile(id) {
+    const db = await getDB();
+    const rec = await db.get("bookFiles", id);
+    return rec ? { mimeType: rec.mimeType, data: rec.data } : undefined;
+  },
+});
+
+if (typeof window !== "undefined") onceOnline();
+
+async function enqueueAllLocal(db: UntypedDB): Promise<void> {
+  for (const store of DOC_STORES) {
+    for (const key of await db.getAllKeys(store)) queueOp(store, String(key), "put");
+  }
+  for (const key of await db.getAllKeys("bookFiles")) {
+    queueOp("bookFiles", String(key), "put");
+  }
+}
+
+async function replaceRemoteWithLocal(typed: IDBPDatabase<FolioDBSchema>): Promise<void> {
+  if (!syncEnabled || !getToken()) return;
+  clearQueue();
+  try {
+    await wipeRemote();
+    await enqueueAllLocal(typed as unknown as UntypedDB);
+  } catch (err) {
+    console.warn("Could not reset remote data:", err);
+  }
+}
+
+/**
+ * Merges server data into IndexedDB (server wins unless a local change is still
+ * queued) and uploads anything that only exists locally.
+ */
+export async function syncNow(userId: string): Promise<void> {
+  if (!syncEnabled || !getToken()) return;
+  const typed = await getDB();
+  const db = typed as unknown as UntypedDB;
+
+  const owner = window.localStorage.getItem(OWNER_KEY);
+  if (owner && owner !== userId) {
+    // A different account used this browser before: never mix their data
+    const tx = typed.transaction(
+      [...DOC_STORES, "bookFiles"],
+      "readwrite"
+    );
+    await Promise.all(
+      [...DOC_STORES, "bookFiles" as const].map((s) => tx.objectStore(s).clear())
+    );
+    await tx.done;
+    clearQueue();
+  }
+  window.localStorage.setItem(OWNER_KEY, userId);
+
+  const { docs, fileBookIds } = await fetchRemoteDocs();
+  const localCount = (
+    await Promise.all(DOC_STORES.map((s) => db.count(s)))
+  ).reduce((a, b) => a + b, 0);
+  const initialized =
+    window.localStorage.getItem(initKey(userId)) === "1" &&
+    !(docs.length === 0 && localCount > 0);
+
+  const remoteKeys = new Set<string>();
+  for (const d of docs) {
+    remoteKeys.add(`${d.store}/${d.id}`);
+    if (!isQueued(d.store, d.id)) await db.put(d.store, d.data);
+  }
+
+  for (const store of DOC_STORES) {
+    for (const key of await db.getAllKeys(store)) {
+      const id = String(key);
+      if (remoteKeys.has(`${store}/${id}`) || isQueued(store, id)) continue;
+      if (initialized) await db.delete(store, id);
+      else queueOp(store, id, "put");
+    }
+  }
+
+  const remoteFiles = new Set(fileBookIds);
+  for (const key of await db.getAllKeys("bookFiles")) {
+    if (!remoteFiles.has(String(key))) queueOp("bookFiles", String(key), "put");
+  }
+
+  window.localStorage.setItem(initKey(userId), "1");
+  await flushQueue();
+}
+
+/** Drops this account's local copy (used on logout so the next user starts clean). */
+export async function clearLocalData(): Promise<void> {
+  const typed = await getDB();
+  const tx = typed.transaction([...DOC_STORES, "bookFiles"], "readwrite");
+  await Promise.all(
+    [...DOC_STORES, "bookFiles" as const].map((s) => tx.objectStore(s).clear())
+  );
+  await tx.done;
+  clearQueue();
+  window.localStorage.removeItem(OWNER_KEY);
 }

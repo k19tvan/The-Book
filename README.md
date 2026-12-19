@@ -127,3 +127,20 @@ npm run lint
 npx tsc --noEmit
 ```
 
+
+## Đăng nhập & đồng bộ máy chủ (tuỳ chọn)
+
+Đặt `NEXT_PUBLIC_API_URL` (xem `.env.example`) để bật màn hình đăng nhập và đồng bộ
+thư viện, ghi chú, từ đã lưu, cài đặt và file sách lên máy chủ riêng. Nếu để trống, app
+chạy hoàn toàn cục bộ như trước (IndexedDB). IndexedDB vẫn là bộ nhớ đệm offline.
+
+```
+Trình duyệt ──> Vercel (giao diện + /api/translate)
+Trình duyệt ──HTTPS──> ngrok ──> API (cổng 5208) ──> Postgres (cổng 5308, chỉ nội bộ)
+```
+
+- `server/` là API Node (Express + pg), chạy trong container `enn-dev`:
+  `server/start.sh` (đọc `DATABASE_URL`, `PORT`, `ALLOWED_ORIGINS`, `ALLOW_REGISTER` từ `.env`).
+- `server/backup.sh` dump Postgres vào thư mục `backups/`.
+- Tunnel: `ngrok http http://<host>:5208`. Khi URL ngrok đổi, cập nhật `NEXT_PUBLIC_API_URL` trên Vercel và deploy lại.
+- Sau khi biết domain Vercel, đặt `ALLOWED_ORIGINS=https://<domain>` trong `.env` của server.
