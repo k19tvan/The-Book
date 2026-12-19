@@ -18,6 +18,9 @@
 ### Chọn đoạn bằng bàn phím (`Shift + ↑↓←→`) & dịch tức thì (`Enter`)
 ![The Book — Chọn đoạn và dịch tức thì](docs/screenshots/reader-translate-popup.png)
 
+### Lưu cụm từ đã dịch hai bên (`Ctrl + Shift + ←/→`) & Hoàn tác (`Ctrl + Z`)
+![The Book — Lưu cụm từ đã dịch hai bên](docs/screenshots/reader-saved-phrases.png)
+
 ---
 
 ## Tính năng nổi bật
@@ -38,6 +41,7 @@
 - **Song ngữ (2 cột / Xen kẽ)**: dịch hàng loạt theo trang/đoạn qua Google Translate, tự động đồng bộ tô sáng câu đang đọc ở cả bản gốc và bản dịch, hỗ trợ chỉnh tỉ lệ chia cột (`45/55`, `50/50`, `55/45`).
 - **Đậm đầu từ (Bionic Reading)**: in đậm phần đầu mỗi từ ở cả bản gốc lẫn bản dịch để mắt bám dòng nhanh hơn.
 - **Con trỏ đọc gạch chân**: di chuyển mượt từng từ/dòng bằng 4 phím mũi tên, giữ `Shift` để bôi chọn cụm từ/đoạn văn bản rồi nhấn `Enter` (hoặc `D`) để mở thẻ dịch nổi ngay tại vị trí đọc.
+- **Lưu trữ cụm từ dịch theo từng trang**: sau khi chọn cụm từ bằng `Shift + mũi tên` (hoặc ngay tại từ đang trỏ / thẻ dịch), nhấn `Ctrl + Shift + ←` hoặc `Ctrl + Shift + →` để quăng kèm bản dịch sang lề trái/phải của **riêng trang đang đọc** (lưu bền vững trong IndexedDB, tự giữ đúng trang ngay cả khi thay đổi cỡ chữ), nhấn `Ctrl + Z` để hoàn tác lưu/xoá/chuyển bên của trang hiện tại, và bật/tắt hiển thị bằng nút **Cụm từ** trên thanh tiêu đề (phím `V`).
 
 ---
 
@@ -48,6 +52,9 @@
 | `←` `→` `↑` `↓` | Di chuyển con trỏ đọc gạch chân theo từ / dòng |
 | `Shift + ← → ↑ ↓` | Mở rộng vùng chọn văn bản bằng bàn phím |
 | `Enter` hoặc `D` | Dịch tức thì từ đang trỏ hoặc đoạn đang chọn |
+| `Ctrl + Shift + ← / →` | Quăng cụm từ kèm bản dịch sang dải bên trái / phải |
+| `Ctrl + Z` | Hoàn tác lưu, xoá hoặc chuyển bên cụm từ |
+| `V` | Bật / tắt hiển thị các cụm từ đã lưu hai bên |
 | `Ctrl + ←` / `Ctrl + →` | Chuyển trang trước / trang sau |
 | `B` | Bật / tắt chế độ **Song ngữ** |
 | `G` | Bật / tắt chế độ **Đậm đầu từ (Bionic Reading)** |

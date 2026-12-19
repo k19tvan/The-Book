@@ -2,6 +2,22 @@ export type BookFormat = "sample" | "epub";
 
 export type HighlightColor = "gold" | "sage" | "terracotta" | "sky";
 
+export type SavedPhraseSide = "left" | "right";
+
+export interface SavedTranslation {
+  id: string;
+  bookId: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  pageIndex?: number;
+  paragraphIndex?: number;
+  sourceText: string;
+  translatedText: string;
+  targetLang: string;
+  side: SavedPhraseSide;
+  createdAt: string;
+}
+
 export type ReaderTheme = "light" | "paper" | "sepia" | "dusk" | "dark";
 
 export type AppTheme = "light" | "warm" | "dark";
@@ -185,6 +201,7 @@ export interface ReaderSettings {
   bilingualTargetLang?: string;
   bionicReading?: boolean;
   splitRatio?: SplitRatio;
+  showSavedTranslations?: boolean;
 }
 
 export interface AppSettings {

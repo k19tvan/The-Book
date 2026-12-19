@@ -8,6 +8,7 @@ import type {
   NavScreen,
   ReaderSettings,
   ReadingProgress,
+  SavedTranslation,
 } from "@/types";
 import { DEFAULT_SETTINGS } from "@/data/sampleBooks";
 import * as db from "@/lib/db";
@@ -33,6 +34,7 @@ interface FolioContextValue {
   openBook: (bookId: string) => void;
   books: Book[];
   bookmarks: Bookmark[];
+  savedTranslations: SavedTranslation[];
   settings: AppSettings;
   toasts: ToastMessage[];
   notify: (text: string, tone?: ToastMessage["tone"]) => void;
@@ -42,6 +44,8 @@ interface FolioContextValue {
   updateBookProgress: (bookId: string, patch: Partial<ReadingProgress>) => Promise<void>;
   addBookmark: (data: Omit<Bookmark, "id" | "createdAt">) => Promise<Bookmark>;
   removeBookmark: (id: string) => Promise<void>;
+  saveTranslation: (item: SavedTranslation) => Promise<void>;
+  removeSavedTranslation: (id: string) => Promise<void>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   updateReaderSettings: (patch: Partial<ReaderSettings>) => Promise<void>;
 }
@@ -122,6 +126,7 @@ export function FolioProvider({ children }: { children: React.ReactNode }) {
 
   const [books, setBooks] = useState<Book[]>([]);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
+  const [savedTranslations, setSavedTranslations] = useState<SavedTranslation[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -143,6 +148,12 @@ export function FolioProvider({ children }: { children: React.ReactNode }) {
         if (!mounted) return;
         setBooks(data.books);
         setBookmarks(data.bookmarks);
+        setSavedTranslations(
+          [...data.savedTranslations].sort(
+            (a, b) =>
+              new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          )
+        );
         setSettings(data.settings);
 
         const mostRecent = [...data.books].sort(
@@ -267,6 +278,7 @@ export function FolioProvider({ children }: { children: React.ReactNode }) {
       await db.deleteBookRecord(bookId);
       setBooks((prev) => prev.filter((b) => b.id !== bookId));
       setBookmarks((prev) => prev.filter((bm) => bm.bookId !== bookId));
+      setSavedTranslations((prev) => prev.filter((st) => st.bookId !== bookId));
       if (activeBookId === bookId) {
         setActiveBookId(null);
         if (screen === "reader") setScreen("library");
@@ -323,6 +335,25 @@ export function FolioProvider({ children }: { children: React.ReactNode }) {
     [notify]
   );
 
+  const saveTranslation = useCallback(async (item: SavedTranslation) => {
+    await db.putSavedTranslation(item);
+    setSavedTranslations((prev) => {
+      const exists = prev.some((x) => x.id === item.id);
+      const next = exists
+        ? prev.map((x) => (x.id === item.id ? item : x))
+        : [item, ...prev];
+      return next.sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+    });
+  }, []);
+
+  const removeSavedTranslation = useCallback(async (id: string) => {
+    await db.deleteSavedTranslationRecord(id);
+    setSavedTranslations((prev) => prev.filter((x) => x.id !== id));
+  }, []);
+
   const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
     setSettings((prev) => {
       const updated: AppSettings = { ...prev, ...patch, id: "app-settings" };
@@ -357,6 +388,7 @@ export function FolioProvider({ children }: { children: React.ReactNode }) {
         openBook,
         books,
         bookmarks,
+        savedTranslations,
         settings,
         toasts,
         notify,
@@ -365,6 +397,8 @@ export function FolioProvider({ children }: { children: React.ReactNode }) {
         updateBookProgress,
         addBookmark,
         removeBookmark,
+        saveTranslation,
+        removeSavedTranslation,
         updateSettings,
         updateReaderSettings,
       }}

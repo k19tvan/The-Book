@@ -9,6 +9,7 @@ import type {
   Flashcard,
   Highlight,
   ReadingSession,
+  SavedTranslation,
 } from "@/types";
 import {
   DEFAULT_SETTINGS,
@@ -65,10 +66,15 @@ interface FolioDBSchema extends DBSchema {
     key: string;
     value: AppSettings;
   };
+  savedTranslations: {
+    key: string;
+    value: SavedTranslation;
+    indexes: { "by-book": string };
+  };
 }
 
 const DB_NAME = "folio-reading-studio";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase<FolioDBSchema>> | null = null;
 
@@ -111,6 +117,12 @@ function getDB(): Promise<IDBPDatabase<FolioDBSchema>> {
         if (!db.objectStoreNames.contains("settings")) {
           db.createObjectStore("settings", { keyPath: "id" });
         }
+        if (!db.objectStoreNames.contains("savedTranslations")) {
+          const store = db.createObjectStore("savedTranslations", {
+            keyPath: "id",
+          });
+          store.createIndex("by-book", "bookId");
+        }
       },
     });
   }
@@ -126,6 +138,7 @@ export interface HydratedStore {
   conversations: AIConversation[];
   collections: Collection[];
   settings: AppSettings;
+  savedTranslations: SavedTranslation[];
 }
 
 async function seedIfEmpty(db: IDBPDatabase<FolioDBSchema>): Promise<void> {
@@ -171,6 +184,7 @@ export async function loadAllData(): Promise<HydratedStore> {
     conversations,
     collections,
     settings,
+    savedTranslations,
   ] = await Promise.all([
     db.getAll("books"),
     db.getAll("highlights"),
@@ -180,6 +194,7 @@ export async function loadAllData(): Promise<HydratedStore> {
     db.getAll("conversations"),
     db.getAll("collections"),
     db.get("settings", "app-settings"),
+    db.getAll("savedTranslations"),
   ]);
 
   let resolvedSettings = settings ?? DEFAULT_SETTINGS;
@@ -209,6 +224,7 @@ export async function loadAllData(): Promise<HydratedStore> {
     conversations,
     collections,
     settings: resolvedSettings,
+    savedTranslations,
   };
 }
 
@@ -220,7 +236,14 @@ export async function putBook(book: Book): Promise<void> {
 export async function deleteBookRecord(bookId: string): Promise<void> {
   const db = await getDB();
   const tx = db.transaction(
-    ["books", "bookFiles", "highlights", "bookmarks", "flashcards"],
+    [
+      "books",
+      "bookFiles",
+      "highlights",
+      "bookmarks",
+      "flashcards",
+      "savedTranslations",
+    ],
     "readwrite"
   );
   await tx.objectStore("books").delete(bookId);
@@ -243,6 +266,12 @@ export async function deleteBookRecord(bookId: string): Promise<void> {
     .index("by-book")
     .getAllKeys(bookId);
   for (const k of fcKeys) await tx.objectStore("flashcards").delete(k);
+
+  const stKeys = await tx
+    .objectStore("savedTranslations")
+    .index("by-book")
+    .getAllKeys(bookId);
+  for (const k of stKeys) await tx.objectStore("savedTranslations").delete(k);
 
   await tx.done;
 }
@@ -323,6 +352,18 @@ export async function putSettings(settings: AppSettings): Promise<void> {
   await db.put("settings", settings);
 }
 
+export async function putSavedTranslation(
+  item: SavedTranslation
+): Promise<void> {
+  const db = await getDB();
+  await db.put("savedTranslations", item);
+}
+
+export async function deleteSavedTranslationRecord(id: string): Promise<void> {
+  const db = await getDB();
+  await db.delete("savedTranslations", id);
+}
+
 export async function resetToSampleData(): Promise<HydratedStore> {
   const db = await getDB();
   const stores = [
@@ -335,6 +376,7 @@ export async function resetToSampleData(): Promise<HydratedStore> {
     "conversations",
     "collections",
     "settings",
+    "savedTranslations",
   ] as const;
   const tx = db.transaction([...stores], "readwrite");
   await Promise.all(stores.map((s) => tx.objectStore(s).clear()));

@@ -21,6 +21,9 @@ import {
   RotateCw,
   Bold,
   HelpCircle,
+  StickyNote,
+  Undo2,
+  ArrowLeftRight,
 } from "lucide-react";
 import type {
   BilingualLayout,
@@ -28,6 +31,8 @@ import type {
   FontFamily,
   MarginWidth,
   ReaderTheme,
+  SavedPhraseSide,
+  SavedTranslation,
   SplitRatio,
 } from "@/types";
 import { useFolio } from "@/context/FolioContext";
@@ -40,7 +45,12 @@ import {
   translateSentencesBatch,
   translateWithGoogle,
 } from "@/lib/translate";
-import { cn, estimateRemainingMinutes, formatDuration } from "@/lib/utils";
+import {
+  cn,
+  createId,
+  estimateRemainingMinutes,
+  formatDuration,
+} from "@/lib/utils";
 import { Button } from "@/components/ui/primitives";
 
 const THEME_STYLES: Record<
@@ -469,12 +479,16 @@ export function ReaderScreen() {
     activeBook,
     books,
     bookmarks,
+    savedTranslations,
     settings,
     setScreen,
+    notify,
     updateBookProgress,
     updateReaderSettings,
     addBookmark,
     removeBookmark,
+    saveTranslation,
+    removeSavedTranslation,
   } = useFolio();
 
   const book = activeBook ?? books[0] ?? null;
@@ -485,6 +499,7 @@ export function ReaderScreen() {
     reader.bilingualLayout ?? "side-by-side";
   const bilingualTargetLang = reader.bilingualTargetLang ?? "vi";
   const bionicReading = Boolean(reader.bionicReading);
+  const showSavedTranslations = reader.showSavedTranslations ?? true;
   const splitRatio: SplitRatio = reader.splitRatio ?? "50-50";
   const isSplitBilingual = bilingualEnabled && bilingualLayout === "side-by-side";
 
@@ -1392,6 +1407,75 @@ export function ReaderScreen() {
     void updateReaderSettings({ bionicReading: !bionicReading });
   }, [bionicReading, updateReaderSettings]);
 
+  const visibleParaIdxSet = useMemo(
+    () => new Set(pageModel.paragraphs.map((p) => p.paraIdx)),
+    [pageModel.paragraphs]
+  );
+
+  const pageSavedTranslations = useMemo(() => {
+    if (!book) return [];
+    return savedTranslations.filter((item) => {
+      if (item.bookId !== book.id || item.chapterIndex !== chapterIndex) {
+        return false;
+      }
+      if (reader.mode === "paginated") {
+        if (typeof item.paragraphIndex === "number") {
+          return visibleParaIdxSet.has(item.paragraphIndex);
+        }
+        return (item.pageIndex ?? 0) === safePageIndex;
+      }
+      return true;
+    });
+  }, [
+    book,
+    savedTranslations,
+    chapterIndex,
+    reader.mode,
+    visibleParaIdxSet,
+    safePageIndex,
+  ]);
+
+  const leftSavedTranslations = useMemo(
+    () => pageSavedTranslations.filter((item) => item.side === "left"),
+    [pageSavedTranslations]
+  );
+
+  const rightSavedTranslations = useMemo(
+    () => pageSavedTranslations.filter((item) => item.side === "right"),
+    [pageSavedTranslations]
+  );
+
+  type SavedUndoAction =
+    | { type: "add"; item: SavedTranslation }
+    | { type: "delete"; item: SavedTranslation }
+    | { type: "move"; id: string; prevSide: SavedPhraseSide };
+
+  const savedUndoByPageRef = useRef<Record<string, SavedUndoAction[]>>({});
+  const [savedUndoCounts, setSavedUndoCounts] = useState<
+    Record<string, number>
+  >({});
+  const currentPageUndoCount = savedUndoCounts[currentPageKey] ?? 0;
+  const cancelledSavedIdsRef = useRef<Set<string>>(new Set());
+  const savedTranslationsRef = useRef<SavedTranslation[]>(savedTranslations);
+  useEffect(() => {
+    savedTranslationsRef.current = savedTranslations;
+  }, [savedTranslations]);
+
+  const toggleSavedTranslationsVisibility = useCallback(() => {
+    const next = !showSavedTranslations;
+    void updateReaderSettings({ showSavedTranslations: next });
+    if (next && pageSavedTranslations.length === 0) {
+      notify(
+        "Trang này chưa có cụm từ nào · Chọn bằng Shift + mũi tên rồi nhấn Ctrl + Shift + ← / →"
+      );
+    }
+  }, [
+    showSavedTranslations,
+    updateReaderSettings,
+    pageSavedTranslations.length,
+    notify,
+  ]);
+
   const openGoogleTranslatePopup = useCallback(
     (
       text: string,
@@ -1460,6 +1544,7 @@ export function ReaderScreen() {
       text: cleanText,
       wordCount: tokens.length,
       anchorWordIdx: selectedRange.start,
+      paraIdx: tokens[0].paraIdx,
     };
   }, [hasRangeSelection, selectedRange, pageModel.wordLookupInfo]);
 
@@ -1519,9 +1604,235 @@ export function ReaderScreen() {
     pageModel.wordLookupInfo,
   ]);
 
+  const tossPhraseToSide = useCallback(
+    (
+      side: SavedPhraseSide,
+      explicitSource?: string,
+      explicitTranslation?: string | null
+    ) => {
+      if (!book || !currentChapter) return;
+
+      let source = explicitSource?.trim() ?? "";
+      let resolvedParaIdx: number | undefined;
+      if (!source) {
+        const passage = getSelectedPassageInfo();
+        if (passage) {
+          source = passage.text;
+          resolvedParaIdx = passage.paraIdx;
+        } else if (wordLookup?.word) {
+          source = wordLookup.word;
+          resolvedParaIdx = pageModel.wordLookupInfo[activeWordIdx]?.paraIdx;
+        } else {
+          const info = pageModel.wordLookupInfo[activeWordIdx];
+          if (info) {
+            source = info.word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+            resolvedParaIdx = info.paraIdx;
+          }
+        }
+      } else {
+        const passage = getSelectedPassageInfo();
+        resolvedParaIdx =
+          passage?.paraIdx ?? pageModel.wordLookupInfo[activeWordIdx]?.paraIdx;
+      }
+      if (resolvedParaIdx === undefined) {
+        resolvedParaIdx = pageModel.paragraphs[0]?.paraIdx ?? 0;
+      }
+
+      const cleanSource = source.replace(/\s+/g, " ").trim();
+      if (!cleanSource) return;
+
+      const resolvedInitial =
+        explicitTranslation?.trim() ||
+        (wordLookup &&
+        wordLookup.word === cleanSource &&
+        !wordLookup.loading &&
+        wordLookup.translated
+          ? wordLookup.translated
+          : "") ||
+        getCachedTranslation(cleanSource, bilingualTargetLang) ||
+        "";
+
+      const newItem: SavedTranslation = {
+        id: createId("sv"),
+        bookId: book.id,
+        chapterIndex,
+        chapterTitle: currentChapter.title,
+        pageIndex: safePageIndex,
+        paragraphIndex: resolvedParaIdx,
+        sourceText: cleanSource,
+        translatedText: resolvedInitial,
+        targetLang: bilingualTargetLang,
+        side,
+        createdAt: new Date().toISOString(),
+      };
+
+      const pageKeyAtSave = currentPageKey;
+      void saveTranslation(newItem);
+      const prevPageStack = savedUndoByPageRef.current[pageKeyAtSave] ?? [];
+      const nextPageStack: SavedUndoAction[] = [
+        ...prevPageStack.slice(-49),
+        { type: "add", item: newItem },
+      ];
+      savedUndoByPageRef.current[pageKeyAtSave] = nextPageStack;
+      setSavedUndoCounts((prev) => ({
+        ...prev,
+        [pageKeyAtSave]: nextPageStack.length,
+      }));
+
+      // Clear active selection & popup so the user can continue reading immediately
+      setCursorState((prev) =>
+        prev.anchorWordIdx !== null ? { ...prev, anchorWordIdx: null } : prev
+      );
+      setWordLookup(null);
+      setSelection(null);
+
+      const sideLabel = side === "left" ? "trái" : "phải";
+      const snippet =
+        cleanSource.length > 34
+          ? `${cleanSource.slice(0, 34)}…`
+          : cleanSource;
+      if (showSavedTranslations) {
+        notify(
+          `Đã quăng sang ${sideLabel}: "${snippet}" · Ctrl+Z hoàn tác`,
+          "accent"
+        );
+      } else {
+        notify(
+          `Đã lưu sang ${sideLabel} (bật Cụm từ để xem) · Ctrl+Z hoàn tác`
+        );
+      }
+
+      if (!resolvedInitial) {
+        void translateWithGoogle(cleanSource, bilingualTargetLang)
+          .then(({ translatedText }) => {
+            if (cancelledSavedIdsRef.current.has(newItem.id)) return;
+            const latest =
+              savedTranslationsRef.current.find((x) => x.id === newItem.id) ??
+              newItem;
+            const updated: SavedTranslation = {
+              ...latest,
+              translatedText,
+            };
+            void saveTranslation(updated);
+            const currStack = savedUndoByPageRef.current[pageKeyAtSave];
+            if (currStack) {
+              savedUndoByPageRef.current[pageKeyAtSave] = currStack.map((act) =>
+                act.type === "add" && act.item.id === newItem.id
+                  ? { ...act, item: updated }
+                  : act
+              );
+            }
+          })
+          .catch(() => {
+            if (cancelledSavedIdsRef.current.has(newItem.id)) return;
+            const latest =
+              savedTranslationsRef.current.find((x) => x.id === newItem.id) ??
+              newItem;
+            void saveTranslation({
+              ...latest,
+              translatedText: "Không thể dịch cụm từ này",
+            });
+          });
+      }
+    },
+    [
+      book,
+      currentChapter,
+      chapterIndex,
+      safePageIndex,
+      currentPageKey,
+      bilingualTargetLang,
+      getSelectedPassageInfo,
+      wordLookup,
+      pageModel.wordLookupInfo,
+      pageModel.paragraphs,
+      activeWordIdx,
+      saveTranslation,
+      showSavedTranslations,
+      notify,
+    ]
+  );
+
+  const handleDeleteSavedTranslation = useCallback(
+    (item: SavedTranslation) => {
+      cancelledSavedIdsRef.current.add(item.id);
+      void removeSavedTranslation(item.id);
+      const prevStack = savedUndoByPageRef.current[currentPageKey] ?? [];
+      const nextStack: SavedUndoAction[] = [
+        ...prevStack.slice(-49),
+        { type: "delete", item },
+      ];
+      savedUndoByPageRef.current[currentPageKey] = nextStack;
+      setSavedUndoCounts((prev) => ({
+        ...prev,
+        [currentPageKey]: nextStack.length,
+      }));
+      notify("Đã xoá cụm từ · Ctrl+Z hoàn tác");
+    },
+    [currentPageKey, removeSavedTranslation, notify]
+  );
+
+  const handleMoveSavedTranslation = useCallback(
+    (item: SavedTranslation) => {
+      const nextSide: SavedPhraseSide = item.side === "left" ? "right" : "left";
+      void saveTranslation({ ...item, side: nextSide });
+      const prevStack = savedUndoByPageRef.current[currentPageKey] ?? [];
+      const nextStack: SavedUndoAction[] = [
+        ...prevStack.slice(-49),
+        { type: "move", id: item.id, prevSide: item.side },
+      ];
+      savedUndoByPageRef.current[currentPageKey] = nextStack;
+      setSavedUndoCounts((prev) => ({
+        ...prev,
+        [currentPageKey]: nextStack.length,
+      }));
+    },
+    [currentPageKey, saveTranslation]
+  );
+
+  const handleUndoSavedTranslation = useCallback(() => {
+    const stack = savedUndoByPageRef.current[currentPageKey] ?? [];
+    if (stack.length === 0) return false;
+    const action = stack[stack.length - 1];
+    const nextStack = stack.slice(0, -1);
+    savedUndoByPageRef.current[currentPageKey] = nextStack;
+    setSavedUndoCounts((prev) => ({
+      ...prev,
+      [currentPageKey]: nextStack.length,
+    }));
+
+    if (action.type === "add") {
+      cancelledSavedIdsRef.current.add(action.item.id);
+      void removeSavedTranslation(action.item.id);
+      const snippet =
+        action.item.sourceText.length > 30
+          ? `${action.item.sourceText.slice(0, 30)}…`
+          : action.item.sourceText;
+      notify(`Đã hoàn tác: "${snippet}"`);
+    } else if (action.type === "delete") {
+      cancelledSavedIdsRef.current.delete(action.item.id);
+      void saveTranslation(action.item);
+      const snippet =
+        action.item.sourceText.length > 30
+          ? `${action.item.sourceText.slice(0, 30)}…`
+          : action.item.sourceText;
+      notify(`Đã khôi phục: "${snippet}"`, "accent");
+    } else if (action.type === "move") {
+      const current = savedTranslationsRef.current.find(
+        (x) => x.id === action.id
+      );
+      if (current) {
+        void saveTranslation({ ...current, side: action.prevSide });
+        notify("Đã hoàn tác chuyển bên");
+      }
+    }
+    return true;
+  }, [currentPageKey, removeSavedTranslation, saveTranslation, notify]);
+
   // Keyboard navigation: 4 arrows move underline cursor, Shift + arrows select passage,
+  // Ctrl + Shift + Left/Right tosses translated phrase to left/right rail, Ctrl + Z undoes,
   // Ctrl + Left/Right turns pages, Enter/D = translate word or selected passage,
-  // G = bionic bold, B = bilingual, F = fullscreen
+  // V = toggle saved phrases, G = bionic bold, B = bilingual, F = fullscreen
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -1534,14 +1845,18 @@ export function ReaderScreen() {
 
       if (e.key === "ArrowRight") {
         e.preventDefault();
-        if (e.ctrlKey || e.metaKey) {
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
+          tossPhraseToSide("right");
+        } else if (e.ctrlKey || e.metaKey) {
           goNextPage();
         } else {
           moveWordHorizontal(1, e.shiftKey);
         }
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        if (e.ctrlKey || e.metaKey) {
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
+          tossPhraseToSide("left");
+        } else if (e.ctrlKey || e.metaKey) {
           goPrevPage();
         } else {
           moveWordHorizontal(-1, e.shiftKey);
@@ -1553,6 +1868,16 @@ export function ReaderScreen() {
         e.preventDefault();
         moveWordVertical(-1, e.shiftKey);
       } else if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "z"
+      ) {
+        if ((savedUndoByPageRef.current[currentPageKey]?.length ?? 0) > 0) {
+          e.preventDefault();
+          handleUndoSavedTranslation();
+        }
+      } else if (
         (e.key === "Enter" || e.key.toLowerCase() === "d") &&
         !e.ctrlKey &&
         !e.metaKey
@@ -1562,6 +1887,9 @@ export function ReaderScreen() {
       } else if (e.key.toLowerCase() === "g" && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         toggleBionicReading();
+      } else if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        toggleSavedTranslationsVisibility();
       } else if (e.key === "Escape") {
         setSelection(null);
         setWordLookup(null);
@@ -1586,6 +1914,10 @@ export function ReaderScreen() {
     moveWordHorizontal,
     moveWordVertical,
     lookupCurrentWord,
+    tossPhraseToSide,
+    handleUndoSavedTranslation,
+    currentPageKey,
+    toggleSavedTranslationsVisibility,
     toggleBionicReading,
     toggleFullscreen,
     toggleBilingual,
@@ -1730,6 +2062,47 @@ export function ReaderScreen() {
         </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5">
+          {/* Saved Translated Phrases Toggle (per page) — shortcut V */}
+          <button
+            type="button"
+            onClick={toggleSavedTranslationsVisibility}
+            title="Bật/tắt hiển thị các cụm từ đã dịch của trang này (phím V · Ctrl+Shift+←/→ để lưu)"
+            className={cn(
+              "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-all cursor-pointer",
+              showSavedTranslations && pageSavedTranslations.length > 0
+                ? "border-[#2C4E7A] bg-[#2C4E7A] text-white shadow-[0_2px_8px_rgba(44,78,122,0.28)] hover:bg-[#223E63]"
+                : showSavedTranslations
+                  ? cn(
+                      theme.borderClass,
+                      theme.isDark
+                        ? "bg-white/[0.08] hover:bg-white/12"
+                        : "bg-black/[0.04] hover:bg-black/[0.07]"
+                    )
+                  : cn(
+                      theme.borderClass,
+                      "opacity-60 hover:opacity-100",
+                      theme.isDark ? "hover:bg-white/10" : "hover:bg-black/5"
+                    )
+            )}
+          >
+            <StickyNote className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Cụm từ</span>
+            {pageSavedTranslations.length > 0 && (
+              <span
+                className={cn(
+                  "px-1.5 py-0.2 rounded-full text-[10px] font-semibold tabular-nums leading-4",
+                  showSavedTranslations
+                    ? "bg-white/20 text-white"
+                    : theme.isDark
+                      ? "bg-white/12 text-white/80"
+                      : "bg-black/8 text-black/70"
+                )}
+              >
+                {pageSavedTranslations.length}
+              </span>
+            )}
+          </button>
+
           {/* Bionic Reading (Đậm đầu từ) Toggle — shortcut G */}
           <button
             type="button"
@@ -3086,75 +3459,132 @@ export function ReaderScreen() {
         );
       })()}
 
+      {/* Saved Translated Phrases Floating Left & Right Rails (per page) */}
+      {showSavedTranslations && leftSavedTranslations.length > 0 && (
+        <SavedPhraseRail
+          side="left"
+          items={leftSavedTranslations}
+          theme={theme}
+          canUndo={currentPageUndoCount > 0}
+          onUndo={handleUndoSavedTranslation}
+          onMove={handleMoveSavedTranslation}
+          onDelete={handleDeleteSavedTranslation}
+        />
+      )}
+      {showSavedTranslations && rightSavedTranslations.length > 0 && (
+        <SavedPhraseRail
+          side="right"
+          items={rightSavedTranslations}
+          theme={theme}
+          canUndo={currentPageUndoCount > 0}
+          onUndo={handleUndoSavedTranslation}
+          onMove={handleMoveSavedTranslation}
+          onDelete={handleDeleteSavedTranslation}
+        />
+      )}
+
       {/* Instant Floating Translation Card (triggered via Enter / D on underlined word or Shift-selected passage) */}
-      {wordLookup &&
-        (() => {
-          const placeBelow = wordLookup.y < 240;
-          const halfW = wordLookup.isPassage ? 200 : 155;
-          const clampedLeft =
-            typeof window !== "undefined"
-              ? Math.max(halfW, Math.min(window.innerWidth - halfW, wordLookup.x))
-              : wordLookup.x;
-          return (
-            <div
-              style={{
-                left: clampedLeft,
-                top: placeBelow
-                  ? Math.max(70, wordLookup.y + 32)
-                  : wordLookup.y,
-              }}
-              onClick={(e) => e.stopPropagation()}
-              className={cn(
-                "fixed z-50 -translate-x-1/2 animate-toolbar-pop",
-                placeBelow ? "pt-2" : "-translate-y-full pb-2.5"
-              )}
-            >
-              <div
-                className={cn(
-                  "rounded-2xl bg-[#1D2227] text-[#F4F2EC] border border-white/12 shadow-[0_14px_36px_rgba(0,0,0,0.42)] p-3.5 space-y-2.5 font-sans",
-                  wordLookup.isPassage ? "w-88 sm:w-96" : "w-72"
-                )}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[10px] uppercase tracking-wider text-[#F0935B] font-semibold">
-                      {wordLookup.isPassage
-                        ? `Dịch đoạn đã chọn · ${wordLookup.wordCount} từ`
-                        : "Tra nhanh từ đang trỏ"}
-                    </div>
-                    <div
-                      className={cn(
-                        "font-serif font-semibold mt-0.5",
-                        wordLookup.isPassage
-                          ? "text-xs text-white/80 line-clamp-3 leading-relaxed"
-                          : "text-base truncate"
-                      )}
-                    >
-                      {wordLookup.word}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setWordLookup(null)}
-                    className="p-1 rounded-lg text-white/60 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+      {wordLookup && (
+        <div
+          style={{
+            left:
+              typeof window !== "undefined"
+                ? Math.max(
+                    wordLookup.isPassage ? 200 : 155,
+                    Math.min(
+                      window.innerWidth - (wordLookup.isPassage ? 200 : 155),
+                      wordLookup.x
+                    )
+                  )
+                : wordLookup.x,
+            top:
+              wordLookup.y < 240
+                ? Math.max(70, wordLookup.y + 32)
+                : wordLookup.y,
+          }}
+          onClick={(e) => e.stopPropagation()}
+          className={cn(
+            "fixed z-50 -translate-x-1/2 animate-toolbar-pop",
+            wordLookup.y < 240 ? "pt-2" : "-translate-y-full pb-2.5"
+          )}
+        >
+          <div
+            className={cn(
+              "rounded-2xl bg-[#1D2227] text-[#F4F2EC] border border-white/12 shadow-[0_14px_36px_rgba(0,0,0,0.42)] p-3.5 space-y-2.5 font-sans",
+              wordLookup.isPassage ? "w-88 sm:w-96" : "w-72"
+            )}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-wider text-[#F0935B] font-semibold">
+                  {wordLookup.isPassage
+                    ? `Dịch đoạn đã chọn · ${wordLookup.wordCount} từ`
+                    : "Tra nhanh từ đang trỏ"}
                 </div>
-                <div className="rounded-xl bg-white/[0.07] px-3 py-2.5 text-xs leading-relaxed text-[#E6E3DC] max-h-48 overflow-y-auto whitespace-pre-line">
-                  {wordLookup.loading ? (
-                    <span className="inline-flex items-center gap-1.5 opacity-75">
-                      <Loader2 className="h-3 w-3 animate-spin text-[#4BA38C]" />
-                      Đang dịch bằng Google Translate…
-                    </span>
-                  ) : (
-                    wordLookup.translated
+                <div
+                  className={cn(
+                    "font-serif font-semibold mt-0.5",
+                    wordLookup.isPassage
+                      ? "text-xs text-white/80 line-clamp-3 leading-relaxed"
+                      : "text-base truncate"
                   )}
+                >
+                  {wordLookup.word}
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => setWordLookup(null)}
+                className="p-1 rounded-lg text-white/60 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
-          );
-        })()}
+            <div className="rounded-xl bg-white/[0.07] px-3 py-2.5 text-xs leading-relaxed text-[#E6E3DC] max-h-48 overflow-y-auto whitespace-pre-line">
+              {wordLookup.loading ? (
+                <span className="inline-flex items-center gap-1.5 opacity-75">
+                  <Loader2 className="h-3 w-3 animate-spin text-[#4BA38C]" />
+                  Đang dịch bằng Google Translate…
+                </span>
+              ) : (
+                wordLookup.translated
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() =>
+                  tossPhraseToSide(
+                    "left",
+                    wordLookup.word,
+                    wordLookup.loading ? null : wordLookup.translated
+                  )
+                }
+                title="Quăng cụm từ sang bên trái (Ctrl + Shift + ←)"
+                className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.08] hover:bg-[#C8643A] text-[11px] font-medium text-white/90 hover:text-white transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="h-3 w-3" />
+                <span>Lưu trái</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  tossPhraseToSide(
+                    "right",
+                    wordLookup.word,
+                    wordLookup.loading ? null : wordLookup.translated
+                  )
+                }
+                title="Quăng cụm từ sang bên phải (Ctrl + Shift + →)"
+                className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.08] hover:bg-[#2D6A5B] text-[11px] font-medium text-white/90 hover:text-white transition-colors cursor-pointer"
+              >
+                <span>Lưu phải</span>
+                <ChevronRight className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Ultra-Compact Kindle-Style Docked Bottom Status Bar (zero text overlap) */}
       <footer
@@ -3221,15 +3651,43 @@ export function ReaderScreen() {
           </div>
 
           {/* Center: Dynamic Shift-selection action chip (hidden when idle) */}
-          <div className="flex items-center justify-center min-w-0">
+          <div className="flex items-center justify-center gap-1.5 min-w-0">
             {hasRangeSelection ? (
-              <button
-                type="button"
-                onClick={lookupCurrentWord}
-                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#C8643A] hover:bg-[#B2532B] text-white text-[10.5px] font-medium shadow-xs cursor-pointer transition-colors"
-              >
-                <span>Đã chọn {selectedWordCount} từ · Enter dịch</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => tossPhraseToSide("left")}
+                  title="Quăng cụm từ sang trái (Ctrl + Shift + ←)"
+                  className={cn(
+                    "hidden sm:inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10.5px] font-medium border transition-colors cursor-pointer",
+                    theme.borderClass,
+                    theme.isDark ? "hover:bg-white/10" : "hover:bg-black/6"
+                  )}
+                >
+                  <ChevronLeft className="h-3 w-3" />
+                  <span>Trái</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={lookupCurrentWord}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#C8643A] hover:bg-[#B2532B] text-white text-[10.5px] font-medium shadow-xs cursor-pointer transition-colors"
+                >
+                  <span>Đã chọn {selectedWordCount} từ · Enter dịch</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => tossPhraseToSide("right")}
+                  title="Quăng cụm từ sang phải (Ctrl + Shift + →)"
+                  className={cn(
+                    "hidden sm:inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10.5px] font-medium border transition-colors cursor-pointer",
+                    theme.borderClass,
+                    theme.isDark ? "hover:bg-white/10" : "hover:bg-black/6"
+                  )}
+                >
+                  <span>Phải</span>
+                  <ChevronRight className="h-3 w-3" />
+                </button>
+              </>
             ) : (
               <span
                 className={cn(
@@ -3268,7 +3726,7 @@ export function ReaderScreen() {
               <div
                 onClick={(e) => e.stopPropagation()}
                 className={cn(
-                  "absolute bottom-9 right-0 z-50 w-64 rounded-2xl border shadow-2xl p-3.5 space-y-2 text-[11px] animate-folio-in",
+                  "absolute bottom-9 right-0 z-50 w-76 rounded-2xl border shadow-2xl p-3.5 space-y-2 text-[11px] animate-folio-in",
                   theme.popoverClass
                 )}
               >
@@ -3287,6 +3745,9 @@ export function ReaderScreen() {
                     ["↑ ↓ ← →", "Di chuyển con trỏ từ"],
                     ["Shift + ↑↓←→", "Chọn đoạn văn bản"],
                     ["Enter / D", "Dịch từ hoặc đoạn chọn"],
+                    ["Ctrl+Shift+←/→", "Quăng cụm từ sang trái / phải"],
+                    ["Ctrl + Z", "Hoàn tác lưu / xoá cụm từ"],
+                    ["V", "Bật / tắt cụm từ đã lưu"],
                     ["Ctrl + ← / →", "Lật trang trước / sau"],
                     ["G / B", "Đậm đầu từ / Song ngữ"],
                     ["F / Esc", "Toàn màn hình / Bỏ chọn"],
@@ -3378,5 +3839,152 @@ function IconBtn({
     >
       {children}
     </button>
+  );
+}
+
+function SavedPhraseRail({
+  side,
+  items,
+  theme,
+  canUndo,
+  onUndo,
+  onMove,
+  onDelete,
+}: {
+  side: SavedPhraseSide;
+  items: SavedTranslation[];
+  theme: (typeof THEME_STYLES)[ReaderTheme];
+  canUndo: boolean;
+  onUndo: () => void;
+  onMove: (item: SavedTranslation) => void;
+  onDelete: (item: SavedTranslation) => void;
+}) {
+  const isLeft = side === "left";
+
+  return (
+    <aside
+      aria-label={isLeft ? "Cụm từ đã lưu bên trái" : "Cụm từ đã lưu bên phải"}
+      onClick={(e) => e.stopPropagation()}
+      className={cn(
+        "fixed top-[68px] bottom-11 z-20 w-56 xl:w-64 flex flex-col pointer-events-none font-sans",
+        isLeft ? "left-3 xl:left-5" : "right-3 xl:right-5"
+      )}
+    >
+      <div
+        className={cn(
+          "pointer-events-auto max-h-full flex flex-col rounded-2xl border backdrop-blur-md overflow-hidden transition-colors",
+          theme.popoverClass,
+          theme.isDark
+            ? "shadow-[0_12px_32px_rgba(0,0,0,0.45)]"
+            : "shadow-[0_10px_28px_rgba(24,36,52,0.09)]"
+        )}
+      >
+        <div
+          className={cn(
+            "px-3 py-2 border-b flex items-center justify-between gap-2 text-[11px] shrink-0",
+            theme.borderClass
+          )}
+        >
+          <span className="inline-flex items-center gap-1.5 font-semibold tracking-wide">
+            <span
+              className={cn(
+                "h-2 w-2 rounded-full",
+                isLeft ? "bg-[#C8643A]" : "bg-[#2D6A5B]"
+              )}
+            />
+            <span>{isLeft ? "Bên trái" : "Bên phải"}</span>
+            <span
+              className={cn(
+                "px-1.5 py-0.2 rounded-full text-[10px] font-semibold tabular-nums",
+                theme.popoverSubtleClass,
+                theme.mutedClass
+              )}
+            >
+              {items.length}
+            </span>
+          </span>
+
+          {canUndo && (
+            <button
+              type="button"
+              onClick={onUndo}
+              title="Hoàn tác thao tác gần nhất (Ctrl + Z)"
+              className={cn(
+                "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium transition-colors cursor-pointer",
+                theme.mutedClass,
+                theme.isDark ? "hover:bg-white/10 hover:text-white" : "hover:bg-black/6 hover:text-black"
+              )}
+            >
+              <Undo2 className="h-3 w-3" />
+              <span>Undo</span>
+            </button>
+          )}
+        </div>
+
+        <div className="overflow-y-auto p-2 space-y-2">
+          {items.map((item) => (
+            <div
+              key={item.id}
+              className={cn(
+                "group rounded-xl border p-2.5 transition-all",
+                isLeft
+                  ? "animate-toss-left border-l-[3px] border-l-[#C8643A]"
+                  : "animate-toss-right border-l-[3px] border-l-[#2D6A5B]",
+                theme.popoverSubtleClass,
+                theme.borderClass
+              )}
+            >
+              <div className="flex items-start justify-between gap-1.5">
+                <p className="font-serif text-[12.5px] font-semibold leading-snug break-words min-w-0">
+                  {item.sourceText}
+                </p>
+                <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onMove(item)}
+                    title={isLeft ? "Chuyển sang bên phải" : "Chuyển sang bên trái"}
+                    className={cn(
+                      "p-1 rounded-md transition-colors cursor-pointer",
+                      theme.mutedClass,
+                      theme.isDark ? "hover:bg-white/12 hover:text-white" : "hover:bg-black/8 hover:text-black"
+                    )}
+                  >
+                    <ArrowLeftRight className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDelete(item)}
+                    title="Xoá (Ctrl + Z để hoàn tác)"
+                    className={cn(
+                      "p-1 rounded-md transition-colors cursor-pointer",
+                      theme.mutedClass,
+                      "hover:bg-[#C14D3F]/15 hover:text-[#C14D3F]"
+                    )}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className={cn(
+                  "mt-1 text-[11.5px] leading-relaxed break-words",
+                  theme.mutedClass
+                )}
+              >
+                {item.translatedText ? (
+                  item.translatedText
+                ) : (
+                  <span className="inline-flex items-center gap-1 opacity-75">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Đang dịch…
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </aside>
   );
 }
