@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect } from "react";
-import { BookOpen, Sun, Moon, Coffee, Snowflake } from "lucide-react";
+import { BookOpen, Sun, Moon, Coffee, Snowflake, LogOut } from "lucide-react";
 import type { AppTheme } from "@/types";
 import { useFolio } from "@/context/FolioContext";
 import { SnowfallOverlay } from "@/components/SnowfallOverlay";
@@ -17,7 +17,13 @@ const APP_THEMES: Array<{
   { id: "dark", label: "Tối", icon: Moon },
 ];
 
-export function AppShell({ children }: { children: React.ReactNode }) {
+export function AppShell({
+  children,
+  account,
+}: {
+  children: React.ReactNode;
+  account?: { email: string; onSignOut: () => void };
+}) {
   const { screen, setScreen, toasts, settings, updateSettings } = useFolio();
   const appTheme: AppTheme = settings.appTheme ?? "light";
   const snowMode = settings.snowMode ?? true;
@@ -29,7 +35,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // Full-bleed distraction-free reader
   if (screen === "reader") {
     return (
-      <div className="min-h-screen w-full relative">
+      <div className="min-h-dvh w-full relative">
         {children}
         <ToastStack toasts={toasts} />
       </div>
@@ -40,7 +46,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <div
       data-royal-frost={snowMode ? "true" : undefined}
       className={cn(
-        "min-h-screen flex flex-col text-[var(--folio-text)] transition-colors duration-300 relative isolate",
+        "min-h-dvh flex flex-col text-[var(--folio-text)] transition-colors duration-300 relative isolate",
         !snowMode && "bg-[var(--folio-bg)]"
       )}
     >
@@ -134,6 +140,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 );
               })}
             </div>
+            {account && (
+              <button
+                type="button"
+                onClick={account.onSignOut}
+                title={`Đăng xuất (${account.email})`}
+                aria-label="Đăng xuất"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--folio-border)] bg-[var(--folio-surface-subtle)] text-[var(--folio-text-muted)] hover:text-[var(--folio-text)] cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </header>

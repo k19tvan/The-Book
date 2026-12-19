@@ -177,7 +177,7 @@ export function LibraryScreen() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 lg:grid-cols-1 gap-2 pt-1">
+                <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-1 gap-2 pt-1">
                   <Button
                     size="sm"
                     onClick={() => openBook(continueBook.id)}
@@ -254,14 +254,14 @@ export function LibraryScreen() {
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1 sm:w-64 lg:w-72">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative basis-full sm:basis-auto sm:flex-1 sm:w-64 lg:w-72">
               <Search className="h-3.5 w-3.5 text-[var(--folio-text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Tìm theo tên sách hoặc tác giả…"
-                className="h-9 pl-8 text-xs bg-[var(--folio-surface)]"
+                className="h-10 sm:h-9 pl-8 text-xs max-sm:text-base bg-[var(--folio-surface)]"
               />
             </div>
 
@@ -294,7 +294,7 @@ export function LibraryScreen() {
               </button>
             </div>
 
-            <Button size="sm" onClick={() => setImportOpen(true)}>
+            <Button size="sm" className="ml-auto sm:ml-0" onClick={() => setImportOpen(true)}>
               <Upload className="h-3.5 w-3.5" />
               Nhập EPUB
             </Button>

@@ -22,7 +22,7 @@ import {
 
 function Splash({ text }: { text: string }) {
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-[#F8F7F4] text-[#292824] gap-3">
+    <div className="min-h-dvh flex flex-col items-center justify-center bg-[#F8F7F4] text-[#292824] gap-3">
       <div className="h-11 w-11 rounded-2xl bg-[#2D6A5B] text-[#FAF9F6] flex items-center justify-center shadow-sm">
         <BookOpen className="h-5 w-5" />
       </div>
@@ -31,13 +31,17 @@ function Splash({ text }: { text: string }) {
   );
 }
 
-function ScreenRouter() {
+function ScreenRouter({
+  account,
+}: {
+  account?: { email: string; onSignOut: () => void };
+}) {
   const { ready, screen, activeBookId } = useFolio();
 
   if (!ready) return <Splash text="Đang mở The Book…" />;
 
   return (
-    <AppShell>
+    <AppShell account={account}>
       {screen === "library" && <LibraryScreen />}
       {screen === "reader" && <ReaderScreen key={activeBookId ?? "none"} />}
     </AppShell>
@@ -113,17 +117,13 @@ export function FolioApp() {
 
   return (
     <FolioProvider>
-      <ScreenRouter />
-      {syncEnabled && user && (
-        <button
-          type="button"
-          onClick={() => void signOut()}
-          title={user.email}
-          className="fixed bottom-3 left-3 z-40 rounded-lg border border-[var(--folio-border)] bg-[var(--folio-surface)] px-2.5 py-1 text-[11px] text-[var(--folio-text-muted)] hover:text-[var(--folio-text)] cursor-pointer"
-        >
-          Đăng xuất ({user.email})
-        </button>
-      )}
+      <ScreenRouter
+        account={
+          syncEnabled && user
+            ? { email: user.email, onSignOut: () => void signOut() }
+            : undefined
+        }
+      />
     </FolioProvider>
   );
 }

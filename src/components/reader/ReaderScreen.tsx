@@ -1202,6 +1202,62 @@ export function ReaderScreen() {
     }
   }, [book, reader.mode, safePageIndex, chapterIndex]);
 
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const handleSwipeStart = useCallback((e: React.TouchEvent) => {
+    const t = e.touches[0];
+    const blocked = (e.target as HTMLElement).closest(
+      "button, input, textarea, select, a, [role='dialog']"
+    );
+    swipeStartRef.current =
+      e.touches.length === 1 && t && !blocked ? { x: t.clientX, y: t.clientY } : null;
+  }, []);
+
+  const handleSwipeEnd = useCallback(
+    (e: React.TouchEvent) => {
+      const start = swipeStartRef.current;
+      swipeStartRef.current = null;
+      const t = e.changedTouches[0];
+      if (!start || !t || reader.mode !== "paginated") return;
+      if (window.getSelection()?.toString()) return;
+      const dx = t.clientX - start.x;
+      const dy = t.clientY - start.y;
+      if (Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 1.8) return;
+      if (dx < 0) goNextPage();
+      else goPrevPage();
+    },
+    [reader.mode, goNextPage, goPrevPage]
+  );
+
+  const pendingBookmarkJumpRef = useRef<{ chapter: number; para: number } | null>(
+    null
+  );
+
+  // Cross-chapter bookmark jumps wait until the target chapter's pages exist
+  useEffect(() => {
+    const pending = pendingBookmarkJumpRef.current;
+    if (!pending || pending.chapter !== chapterIndex) return;
+    pendingBookmarkJumpRef.current = null;
+    jumpToSection(pending.para);
+  }, [chapterIndex, jumpToSection]);
+
+  const openBookmark = useCallback(
+    (bm: { chapterIndex: number; paragraphIndex: number }) => {
+      if (bm.chapterIndex === chapterIndex) {
+        jumpToSection(bm.paragraphIndex);
+        return;
+      }
+      pendingBookmarkJumpRef.current = {
+        chapter: bm.chapterIndex,
+        para: bm.paragraphIndex,
+      };
+      setChapterIndex(bm.chapterIndex);
+      setPageIndex(0);
+      setTocOpen(false);
+    },
+    [chapterIndex, jumpToSection]
+  );
+
   const moveWordHorizontal = useCallback(
     (delta: -1 | 1, extendSelection = false) => {
       if (pageModel.totalWords === 0) return;
@@ -1924,18 +1980,32 @@ export function ReaderScreen() {
   ]);
 
   const bookBookmarks = useMemo(
-    () => (book ? bookmarks.filter((bm) => bm.bookId === book.id) : []),
+    () =>
+      book
+        ? bookmarks
+            .filter((bm) => bm.bookId === book.id)
+            .sort(
+              (a, b) =>
+                a.chapterIndex - b.chapterIndex ||
+                a.paragraphIndex - b.paragraphIndex
+            )
+        : [],
     [book, bookmarks]
   );
 
-  const currentBookmark = bookBookmarks.find(
-    (bm) => bm.chapterIndex === chapterIndex
+  // A bookmark belongs to the page that contains its paragraph (whole chapter in scroll mode)
+  const pageBookmarks = bookBookmarks.filter(
+    (bm) =>
+      bm.chapterIndex === chapterIndex &&
+      (reader.mode !== "paginated" ||
+        (pages[safePageIndex] ?? []).some((p) => p.idx === bm.paragraphIndex))
   );
+  const currentBookmark = pageBookmarks[0];
 
   const handleToggleBookmark = async () => {
     if (!book || !currentChapter) return;
     if (currentBookmark) {
-      await removeBookmark(currentBookmark.id);
+      await Promise.all(pageBookmarks.map((bm) => removeBookmark(bm.id)));
     } else {
       const firstPara =
         reader.mode === "paginated"
@@ -2005,7 +2075,7 @@ export function ReaderScreen() {
 
   if (!book || !currentChapter) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--folio-bg)] text-[var(--folio-text)] p-8 text-center">
+      <div className="min-h-dvh flex flex-col items-center justify-center bg-[var(--folio-bg)] text-[var(--folio-text)] p-8 text-center">
         <BookOpen className="h-10 w-10 text-[var(--folio-accent)] mb-3" />
         <h2 className="font-serif text-xl font-medium">
           Chưa mở cuốn sách nào
@@ -2023,9 +2093,11 @@ export function ReaderScreen() {
   return (
     <div
       ref={containerRef}
+      onTouchStart={handleSwipeStart}
+      onTouchEnd={handleSwipeEnd}
       className={cn(
         "w-full relative flex flex-col transition-colors duration-300",
-        isSplitBilingual ? "h-screen overflow-hidden" : "min-h-screen",
+        isSplitBilingual ? "h-dvh overflow-hidden" : "min-h-dvh",
         theme.bgClass,
         theme.textClass
       )}
@@ -2043,7 +2115,7 @@ export function ReaderScreen() {
             type="button"
             onClick={() => setScreen("library")}
             className={cn(
-              "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer",
+              "inline-flex items-center gap-1.5 px-2.5 py-1.5 max-sm:min-h-9 rounded-xl text-xs font-medium transition-colors cursor-pointer",
               theme.isDark ? "hover:bg-white/10" : "hover:bg-black/5"
             )}
           >
@@ -2051,7 +2123,7 @@ export function ReaderScreen() {
             <span className="hidden sm:inline">Thư viện</span>
           </button>
           <div className="h-4 w-px bg-current opacity-15 hidden sm:block" />
-          <div className="min-w-0">
+          <div className="min-w-0 hidden sm:block">
             <div className="font-serif text-sm font-medium truncate">
               {book.title}
             </div>
@@ -2068,7 +2140,7 @@ export function ReaderScreen() {
             onClick={toggleSavedTranslationsVisibility}
             title="Bật/tắt hiển thị các cụm từ đã dịch của trang này (phím V · Ctrl+Shift+←/→ để lưu)"
             className={cn(
-              "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-all cursor-pointer",
+              "inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 max-sm:min-h-9 max-sm:min-w-9 rounded-xl text-xs font-medium border transition-all cursor-pointer",
               showSavedTranslations && pageSavedTranslations.length > 0
                 ? "border-[#2C4E7A] bg-[#2C4E7A] text-white shadow-[0_2px_8px_rgba(44,78,122,0.28)] hover:bg-[#223E63]"
                 : showSavedTranslations
@@ -2109,7 +2181,7 @@ export function ReaderScreen() {
             onClick={toggleBionicReading}
             title="Bật/tắt chế độ Đậm chữ đầu mỗi từ — Bionic Reading (phím G)"
             className={cn(
-              "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-all cursor-pointer",
+              "inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 max-sm:min-h-9 max-sm:min-w-9 rounded-xl text-xs font-medium border transition-all cursor-pointer",
               bionicReading
                 ? "border-[#C8643A] bg-[#C8643A] text-white shadow-[0_2px_8px_rgba(200,100,58,0.28)] hover:bg-[#B2532B]"
                 : cn(
@@ -2129,7 +2201,7 @@ export function ReaderScreen() {
               onClick={toggleBilingual}
               title="Bật/tắt đọc song ngữ chia đôi (phím B)"
               className={cn(
-                "inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border transition-all cursor-pointer",
+                "inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 max-sm:min-h-9 max-sm:min-w-9 text-xs font-medium border transition-all cursor-pointer",
                 bilingualEnabled
                   ? "rounded-l-xl border-[#2D6A5B] bg-[#2D6A5B] text-white shadow-[0_2px_8px_rgba(45,106,91,0.26)] hover:bg-[#225447]"
                   : cn(
@@ -2189,7 +2261,7 @@ export function ReaderScreen() {
           </IconBtn>
           <IconBtn
             dark={theme.isDark}
-            label={currentBookmark ? "Xoá dấu trang" : "Đánh dấu chương"}
+            label={currentBookmark ? "Xoá dấu trang" : "Đánh dấu trang này"}
             active={Boolean(currentBookmark)}
             onClick={() => void handleToggleBookmark()}
           >
@@ -2725,7 +2797,7 @@ export function ReaderScreen() {
             {tocTab === "bookmarks" &&
               (bookBookmarks.length === 0 ? (
                 <p className={cn("text-xs text-center py-8", theme.mutedClass)}>
-                  Chưa có dấu trang. Nhấn biểu tượng dấu trang trên thanh trên để lưu vị trí đọc.
+                  Chưa có dấu trang. Nhấn biểu tượng dấu trang (thanh trên, hoặc thanh dưới trên điện thoại) để lưu trang đang đọc.
                 </p>
               ) : (
                 bookBookmarks.map((bm) => (
@@ -2739,12 +2811,8 @@ export function ReaderScreen() {
                   >
                     <button
                       type="button"
-                      onClick={() => {
-                        setChapterIndex(bm.chapterIndex);
-                        setPageIndex(0);
-                        setTocOpen(false);
-                      }}
-                      className="text-left flex-1 cursor-pointer"
+                      onClick={() => openBookmark(bm)}
+                      className="text-left flex-1 cursor-pointer max-sm:py-1"
                     >
                       <div className="text-xs font-medium">{bm.label}</div>
                       <p
@@ -2760,7 +2828,7 @@ export function ReaderScreen() {
                       type="button"
                       onClick={() => void removeBookmark(bm.id)}
                       className={cn(
-                        "p-1 hover:text-[#C14D3F] cursor-pointer",
+                        "p-1 max-sm:p-2.5 hover:text-[#C14D3F] cursor-pointer",
                         theme.mutedClass
                       )}
                       aria-label="Xoá dấu trang"
@@ -3589,7 +3657,7 @@ export function ReaderScreen() {
       {/* Ultra-Compact Kindle-Style Docked Bottom Status Bar (zero text overlap) */}
       <footer
         className={cn(
-          "fixed bottom-0 inset-x-0 z-30 h-8 border-t backdrop-blur-md font-sans select-none transition-colors",
+          "fixed bottom-0 inset-x-0 z-30 h-8 max-sm:h-[calc(2.75rem+env(safe-area-inset-bottom))] max-sm:pb-[env(safe-area-inset-bottom)] border-t backdrop-blur-md font-sans select-none transition-colors",
           theme.chromeBg,
           theme.borderClass
         )}
@@ -3614,7 +3682,7 @@ export function ReaderScreen() {
               disabled={chapterIndex === 0 && safePageIndex === 0}
               title="Trang trước (Ctrl + ←)"
               className={cn(
-                "p-1 rounded-md transition-colors cursor-pointer disabled:opacity-30",
+                "p-1 max-sm:p-2.5 rounded-md transition-colors cursor-pointer disabled:opacity-30",
                 theme.isDark ? "hover:bg-white/10" : "hover:bg-black/6"
               )}
             >
@@ -3625,7 +3693,7 @@ export function ReaderScreen() {
               onClick={() => setTocOpen(true)}
               title="Mở mục lục"
               className={cn(
-                "px-1.5 py-0.5 rounded-md font-medium tabular-nums transition-colors cursor-pointer",
+                "px-1.5 py-0.5 max-sm:py-2 rounded-md font-medium tabular-nums transition-colors cursor-pointer",
                 theme.isDark ? "hover:bg-white/10" : "hover:bg-black/5"
               )}
             >
@@ -3642,7 +3710,7 @@ export function ReaderScreen() {
               }
               title="Trang sau (Ctrl + →)"
               className={cn(
-                "p-1 rounded-md transition-colors cursor-pointer disabled:opacity-30",
+                "p-1 max-sm:p-2.5 rounded-md transition-colors cursor-pointer disabled:opacity-30",
                 theme.isDark ? "hover:bg-white/10" : "hover:bg-black/6"
               )}
             >
@@ -3702,6 +3770,27 @@ export function ReaderScreen() {
 
           {/* Right: Progress % + remaining time + compact shortcuts popover trigger */}
           <div className="relative flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleToggleBookmark()}
+              aria-label={currentBookmark ? "Xoá dấu trang" : "Đánh dấu trang này"}
+              aria-pressed={Boolean(currentBookmark)}
+              className={cn(
+                "sm:hidden inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-[11px] font-medium cursor-pointer transition-colors",
+                currentBookmark
+                  ? "text-[#C8643A]"
+                  : theme.isDark
+                    ? "hover:bg-white/10"
+                    : "hover:bg-black/5"
+              )}
+            >
+              {currentBookmark ? (
+                <BookmarkCheck className="h-4 w-4" />
+              ) : (
+                <Bookmark className="h-4 w-4" />
+              )}
+              <span>{currentBookmark ? "Đã lưu" : "Lưu trang"}</span>
+            </button>
             <span className={cn("tabular-nums text-[10.5px]", theme.mutedClass)}>
               {book.progress.percentComplete}% · {formatDuration(remainingMinutes)}
             </span>
@@ -3827,7 +3916,7 @@ function IconBtn({
       aria-label={label}
       onClick={onClick}
       className={cn(
-        "h-8 w-8 rounded-xl flex items-center justify-center transition-colors cursor-pointer",
+        "h-8 w-8 max-sm:h-9 max-sm:w-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer",
         active
           ? dark
             ? "bg-white/15"

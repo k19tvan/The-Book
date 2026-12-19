@@ -317,3 +317,19 @@ body {
 .animate-toss-right {
   animation: toss-from-left 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
+/* Touch devices: no double-tap zoom delay, no grey tap flash, no rubber-band over-scroll */
+button,
+a,
+[role="button"] {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (max-width: 639px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px; /* prevents iOS Safari from zooming on focus */
+  }
+}

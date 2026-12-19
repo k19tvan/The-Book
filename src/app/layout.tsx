@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter, Literata, Newsreader, Crimson_Pro } from "next/font/google";
 import "./globals.css";
 
@@ -30,6 +30,14 @@ export const metadata: Metadata = {
   title: "The Book — Minimalist Digital Reader",
   description:
     "A minimalist, distraction-free EPUB e-reader with side-by-side bilingual Google Translate and Bionic Reading.",
+  appleWebApp: { capable: true, title: "The Book", statusBarStyle: "default" },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#F8F7F4",
 };
 
 export default function RootLayout({
@@ -42,7 +50,7 @@ export default function RootLayout({
       lang="en"
       className={`${inter.variable} ${literata.variable} ${newsreader.variable} ${crimson.variable} h-full antialiased`}
     >
-      <body className="min-h-full bg-[#F8F7F4] text-[#292824] font-sans selection:bg-[#F5E6A8] selection:text-[#292824]">
+      <body className="min-h-dvh bg-[#F8F7F4] text-[#292824] font-sans selection:bg-[#F5E6A8] selection:text-[#292824]">
         {children}
       </body>
     </html>

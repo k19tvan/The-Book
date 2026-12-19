@@ -36,7 +36,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       <button
         ref={ref}
         className={cn(
-          "inline-flex items-center font-medium transition-all duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--folio-accent)]/40 active:scale-[0.98]",
+          "inline-flex items-center whitespace-nowrap font-medium transition-all duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--folio-accent)]/40 active:scale-[0.98]",
           variants[variant],
           sizes[size],
           className
@@ -109,7 +109,7 @@ export const Input = React.forwardRef<
   <input
     ref={ref}
     className={cn(
-      "h-9 w-full rounded-xl border border-[var(--folio-border)] bg-[var(--folio-surface)] px-3 text-sm text-[var(--folio-text)] placeholder:text-[var(--folio-text-muted)]/75 transition-colors focus:border-[var(--folio-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--folio-accent)]/20",
+      "h-9 w-full rounded-xl border border-[var(--folio-border)] bg-[var(--folio-surface)] px-3 text-sm max-sm:text-base text-[var(--folio-text)] placeholder:text-[var(--folio-text-muted)]/75 transition-colors focus:border-[var(--folio-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--folio-accent)]/20",
       className
     )}
     {...props}
