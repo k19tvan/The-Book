@@ -35,11 +35,13 @@ import type {
   FontFamily,
   MarginWidth,
   ReaderTheme,
+  ReadingPointer,
   SavedPhraseSide,
   SavedTranslation,
   SplitRatio,
 } from "@/types";
-import { useFolio } from "@/context/FolioContext";
+import { useFolio, type PointerPosition } from "@/context/FolioContext";
+import { graphemes, pointerColors } from "@/lib/readingPointers";
 import {
   BILINGUAL_LANGUAGES,
   getCachedTranslation,
@@ -185,12 +187,16 @@ const SPLIT_GRID_MAP: Record<SplitRatio, string> = {
  * Bionic Reading helper: bolds the leading fixation letters of each word
  * so eyes track faster across both English and Vietnamese prose.
  */
-function renderBionicWord(word: string, enabled: boolean): React.ReactNode {
-  if (!enabled || !word) return word;
-  const match = word.match(/^([^\p{L}\p{N}]*)([\p{L}\p{N}'’\-]+)(.*)$/u);
-  if (!match) return word;
+function renderBionicWord(
+  word: string,
+  enabled: boolean,
+  render: (text: string, offset: number) => React.ReactNode = (text) => text
+): React.ReactNode {
+  if (!enabled || !word) return render(word, 0);
+  const match = word.match(/^([^\p{L}\p{N}]*)([\p{L}\p{N}\p{M}'’\-]+)(.*)$/u);
+  if (!match) return render(word, 0);
   const [, lead, core, tail] = match;
-  const chars = Array.from(core);
+  const chars = Array.from(graphemes.segment(core), ({ segment }) => segment);
   const len = chars.length;
   const boldLen =
     len <= 1
@@ -207,12 +213,92 @@ function renderBionicWord(word: string, enabled: boolean): React.ReactNode {
 
   return (
     <>
-      {lead}
-      <strong className="font-semibold tracking-[-0.005em]">{boldPart}</strong>
-      {restPart ? <span className="opacity-[0.86]">{restPart}</span> : null}
-      {tail}
+      {render(lead, 0)}
+      <strong className="font-semibold tracking-[-0.005em]">
+        {render(boldPart, lead.length)}
+      </strong>
+      {restPart ? (
+        <span className="opacity-[0.86]">
+          {render(restPart, lead.length + boldPart.length)}
+        </span>
+      ) : null}
+      {render(tail, lead.length + core.length)}
     </>
   );
+}
+
+type PointerMark = { offset: number; color: string; name: string };
+type PointerAnchor = Pick<ReadingPointer, "chapterIndex" | "paragraphIndex" | "characterOffset">;
+
+function isOwnScroller(el: HTMLElement | null): el is HTMLElement {
+  return Boolean(el && el.scrollHeight > el.clientHeight + 2);
+}
+
+function renderPointerMarks(text: string, offset: number, marks: PointerMark[]) {
+  if (!marks.some((mark) => mark.offset >= offset && mark.offset < offset + text.length)) {
+    return text;
+  }
+  const parts: React.ReactNode[] = [];
+  let start = 0;
+  for (const { index, segment } of graphemes.segment(text)) {
+    const here = marks.filter((mark) => mark.offset === offset + index);
+    if (!here.length) continue;
+    const names = here.map(({ name }) => name).join(", ");
+    const colors = here.flatMap(({ color }, i) => [
+      `${color} ${(i / here.length) * 100}%`,
+      `${color} ${((i + 1) / here.length) * 100}%`,
+    ]).join(", ");
+    parts.push(text.slice(start, index), (
+      <span
+        key={index}
+        data-reading-pointer={offset + index}
+        title={names}
+        style={{
+          backgroundImage: `linear-gradient(to right, ${colors})`,
+          backgroundSize: "100% 4px",
+          backgroundPosition: "left bottom",
+          backgroundRepeat: "no-repeat",
+        }}
+      >
+        {segment}
+      </span>
+    ));
+    start = index + segment.length;
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+function clickedCharacter(event: React.MouseEvent<HTMLSpanElement>, word: string) {
+  const { clientX: x, clientY: y, currentTarget } = event;
+  const caret = document.caretPositionFromPoint?.(x, y);
+  const range = caret ? null : document.caretRangeFromPoint?.(x, y);
+  const node = caret?.offsetNode ?? range?.startContainer;
+  if (!node || !currentTarget.contains(node)) return 0;
+
+  const prefix = document.createRange();
+  prefix.selectNodeContents(currentTarget);
+  prefix.setEnd(node, caret?.offset ?? range?.startOffset ?? 0);
+  const offset = prefix.toString().length;
+  const segments = graphemes.segment(word);
+  const before = segments.containing(offset - 1);
+  const after = segments.containing(offset);
+  const walker = document.createTreeWalker(currentTarget, NodeFilter.SHOW_TEXT);
+  let start = 0;
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    const end = start + (text.textContent?.length ?? 0);
+    for (const candidate of [before, after]) {
+      if (!candidate || candidate.index < start || candidate.index >= end) continue;
+      const character = document.createRange();
+      character.setStart(text, candidate.index - start);
+      character.setEnd(text, Math.min(end, candidate.index + candidate.segment.length) - start);
+      if (Array.from(character.getClientRects()).some((rect) =>
+        x >= rect.left && x < rect.right && y >= rect.top && y <= rect.bottom
+      )) return candidate.index;
+    }
+    start = end;
+  }
+  return after?.index ?? before?.index ?? 0;
 }
 
 function renderBionicText(text: string, enabled: boolean): React.ReactNode {
@@ -401,6 +487,7 @@ const InteractiveParagraph = React.memo(function InteractiveParagraph({
   selectedRange,
   themeKey,
   bionicReading,
+  pointerMarks,
   onWordClick,
 }: {
   para: PageParagraphModel;
@@ -409,7 +496,8 @@ const InteractiveParagraph = React.memo(function InteractiveParagraph({
   selectedRange: { start: number; end: number } | null;
   themeKey: ReaderTheme;
   bionicReading: boolean;
-  onWordClick: (wordIdx: number, shiftKey: boolean) => void;
+  pointerMarks?: PointerMark[];
+  onWordClick: (wordIdx: number, shiftKey: boolean, characterOffset: number) => void;
 }) {
   const style = THEME_STYLES[themeKey] ?? THEME_STYLES.light;
 
@@ -445,7 +533,7 @@ const InteractiveParagraph = React.memo(function InteractiveParagraph({
                       const sel = window.getSelection();
                       if (sel && !sel.isCollapsed) return;
                       e.stopPropagation();
-                      onWordClick(w.globalWordIdx, e.shiftKey);
+                      onWordClick(w.globalWordIdx, e.shiftKey, w.start + clickedCharacter(e, w.word));
                     }}
                     className={cn(
                       "cursor-pointer transition-colors duration-100",
@@ -459,7 +547,13 @@ const InteractiveParagraph = React.memo(function InteractiveParagraph({
                       isWordActive && style.cursorClass
                     )}
                   >
-                    {renderBionicWord(w.word, bionicReading)}
+                    {renderBionicWord(
+                      w.word,
+                      bionicReading,
+                      pointerMarks
+                        ? (text, offset) => renderPointerMarks(text, w.start + offset, pointerMarks)
+                        : undefined
+                    )}
                   </span>
                   {w.trail ? (
                     isTrailInSelectedRange ? (
@@ -531,35 +625,26 @@ export function ReaderScreen() {
     }
   };
 
-  // Opening a book resumes from the active pointer (paragraph based, so it works across screen sizes)
-  const [startPointer] = useState(() =>
-    book && !readSavedPosition() ? getActivePointer(book.id) : null
-  );
-  const pendingBookmarkJumpRef = useRef<{ chapter: number; para: number } | null>(
-    startPointer
-      ? { chapter: startPointer.chapterIndex, para: startPointer.paragraphIndex }
-      : null
-  );
-  const positionRef = useRef<{
-    chapterIndex: number;
-    chapterTitle: string;
-    paragraphIndex: number;
-    percentComplete: number;
-  } | null>(null);
+  const [startPointer] = useState(() => book ? getActivePointer(book.id) : null);
+  const pendingPointerJumpRef = useRef<PointerAnchor | null>(startPointer);
+  const pendingBookmarkJumpRef = useRef<{ chapter: number; para: number } | null>(null);
+  const positionRef = useRef<PointerPosition | null>(null);
+  const scrollCaptureTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastCursorScroll = useRef("");
 
   const [chapterIndex, setChapterIndex] = useState(() => {
     if (!book) return 0;
     const saved = readSavedPosition();
     const raw =
-      saved?.chapterIndex ??
       startPointer?.chapterIndex ??
+      saved?.chapterIndex ??
       book.progress.chapterIndex ??
       0;
     return Math.min(Math.max(0, raw), Math.max(0, book.chapters.length - 1));
   });
   const [pageIndex, setPageIndex] = useState(() => {
     const saved = readSavedPosition();
-    if (startPointer && !saved) return 0;
+    if (startPointer) return 0;
     return Math.max(0, saved?.pageIndex ?? book?.progress.pageIndex ?? 0);
   });
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -578,8 +663,9 @@ export function ReaderScreen() {
     pageKey: string;
     wordIdx: number;
     anchorWordIdx: number | null;
+    characterOffset?: number;
   }>(() => {
-    const saved = readSavedPosition();
+    const saved = startPointer ? null : readSavedPosition();
     if (saved?.pageKey && typeof saved.wordIdx === "number" && saved.wordIdx >= 0) {
       return {
         pageKey: saved.pageKey,
@@ -876,6 +962,8 @@ export function ReaderScreen() {
     cursorState.pageKey === currentPageKey
       ? Math.min(cursorState.wordIdx, Math.max(0, pageModel.totalWords - 1))
       : 0;
+  const activeCharacterOffset =
+    cursorState.pageKey === currentPageKey ? cursorState.characterOffset : undefined;
   const activeAnchorIdx =
     cursorState.pageKey === currentPageKey && cursorState.anchorWordIdx !== null
       ? Math.min(
@@ -902,9 +990,6 @@ export function ReaderScreen() {
 
   // Helpers to scroll either a scrollable split pane or the window cleanly
   // all the way to max top (0), max bottom (scrollHeight), or safe viewport bounds
-  const isOwnScroller = (el: HTMLElement | null): el is HTMLElement =>
-    Boolean(el && el.scrollHeight > el.clientHeight + 2);
-
   const scrollPaneToEdge = useCallback(
     (pane: HTMLElement | null, edge: "top" | "bottom") => {
       if (isOwnScroller(pane)) {
@@ -972,7 +1057,10 @@ export function ReaderScreen() {
   // Keep active word & synced translated sentence smoothly scrolled into view
   // (reaching full max-top on the first line and full max-bottom on the last line)
   useEffect(() => {
-    if (pageModel.totalWords === 0) return;
+    if (pageModel.totalWords === 0 || pendingPointerJumpRef.current) return;
+    const scrollKey = `${currentPageKey}:${activeWordIdx}:${activeSentenceIdx}:${bilingualEnabled}:${isSplitBilingual}`;
+    if (lastCursorScroll.current === scrollKey) return;
+    lastCursorScroll.current = scrollKey;
     const pane = scrollRef.current;
     const wordEl = pane?.querySelector(`[data-cursor-word="${activeWordIdx}"]`);
 
@@ -1026,6 +1114,7 @@ export function ReaderScreen() {
     }
   }, [
     activeWordIdx,
+    currentPageKey,
     activeSentenceIdx,
     bilingualEnabled,
     isSplitBilingual,
@@ -1097,44 +1186,87 @@ export function ReaderScreen() {
     retryNonce,
   ]);
 
-  // Persist reading progress whenever chapter or page changes
-  useEffect(() => {
-    if (!book || !currentChapter) return;
-    const totalChapters = Math.max(1, book.chapters.length);
-    const chapterFraction =
-      reader.mode === "paginated"
-        ? (safePageIndex + 1) / Math.max(1, pages.length)
-        : 0.5;
-    const percentComplete = Math.min(
-      100,
-      Math.max(
-        1,
-        Math.round(((chapterIndex + chapterFraction) / totalChapters) * 100)
-      )
-    );
-    const firstParaOnPage =
-      reader.mode === "paginated"
-        ? pages[safePageIndex]?.[0]?.idx ?? 0
-        : 0;
-
-    // Wait for the pending jump to the pointer so the saved position isn't overwritten
-    if (pendingBookmarkJumpRef.current) return;
-
-    void updateBookProgress(book.id, {
-      chapterIndex,
-      pageIndex: safePageIndex,
-      paragraphIndex: firstParaOnPage,
-      percentComplete,
-    });
+  const bookId = book?.id;
+  const chapterCount = book?.chapters.length ?? 0;
+  const savePointerPosition = useCallback((paragraphIndex: number, characterOffset: number) => {
+    if (!bookId || !currentChapter || pendingPointerJumpRef.current || pendingBookmarkJumpRef.current) return;
+    const chapterFraction = reader.mode === "paginated"
+      ? (safePageIndex + 1) / pages.length
+      : (paragraphIndex + 1) / Math.max(1, totalChapterParagraphs);
     const position = {
       chapterIndex,
       chapterTitle: currentChapter.title,
-      paragraphIndex: firstParaOnPage,
-      percentComplete,
+      paragraphIndex,
+      characterOffset,
+      percentComplete: Math.min(100, Math.max(1, Math.round(
+        ((chapterIndex + chapterFraction) / Math.max(1, chapterCount)) * 100
+      ))),
     };
+    const previous = positionRef.current;
     positionRef.current = position;
-    recordPointerPosition(book.id, position);
-  }, [book?.id, chapterIndex, safePageIndex, pages.length, reader.mode]); // eslint-disable-line react-hooks/exhaustive-deps
+    recordPointerPosition(bookId, position);
+    if (!previous || previous.chapterIndex !== chapterIndex ||
+        previous.paragraphIndex !== paragraphIndex ||
+        previous.percentComplete !== position.percentComplete) {
+      void updateBookProgress(bookId, {
+        chapterIndex,
+        pageIndex: safePageIndex,
+        paragraphIndex,
+        percentComplete: position.percentComplete,
+      });
+    }
+  }, [bookId, chapterCount, currentChapter, reader.mode, safePageIndex, pages.length,
+    totalChapterParagraphs, chapterIndex, recordPointerPosition, updateBookProgress]);
+
+  const activeWord = pageModel.wordLookupInfo[activeWordIdx];
+  const cursorParagraph = activeWord?.paraIdx ?? pages[safePageIndex]?.[0]?.idx ?? 0;
+  const cursorOffset = activeCharacterOffset ?? activeWord?.start ?? 0;
+  useEffect(() => {
+    savePointerPosition(cursorParagraph, cursorOffset);
+  }, [cursorParagraph, cursorOffset, cursorState, savePointerPosition]);
+
+  const handlePointerScroll = useCallback(() => {
+    if (reader.mode !== "scroll" || pendingPointerJumpRef.current) return;
+    if (scrollCaptureTimer.current !== null) clearTimeout(scrollCaptureTimer.current);
+    scrollCaptureTimer.current = setTimeout(() => {
+      const pane = scrollRef.current;
+      const previous = positionRef.current;
+      if (!pane || pendingPointerJumpRef.current ||
+          previous?.chapterIndex !== chapterIndex) return;
+      const bounds = pane.getBoundingClientRect();
+      const top = Math.max(bounds.top, 56);
+      const bottom = Math.min(bounds.bottom, window.innerHeight - 44);
+      const previousWord = pageModel.wordLookupInfo.findIndex((word) =>
+        word.paraIdx === previous.paragraphIndex &&
+        word.start <= previous.characterOffset && word.end > previous.characterOffset
+      );
+      const anchor = pane.querySelector(`[data-cursor-word="${previousWord}"]`)?.getBoundingClientRect();
+      if (anchor && anchor.bottom > top && anchor.top < bottom) return;
+
+      const words = pane.querySelectorAll<HTMLElement>("[data-cursor-word]");
+      let low = 0;
+      let high = words.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (words[mid].getBoundingClientRect().bottom <= top) low = mid + 1;
+        else high = mid;
+      }
+      const word = words[low];
+      if (!word || word.getBoundingClientRect().top >= bottom) return;
+      const info = pageModel.wordLookupInfo[Number(word.dataset.cursorWord)];
+      if (info) savePointerPosition(info.paraIdx, info.start);
+    }, 140);
+  }, [chapterIndex, pageModel.wordLookupInfo, reader.mode, savePointerPosition]);
+
+  useEffect(() => {
+    if (reader.mode !== "scroll" || isSplitBilingual) return;
+    window.addEventListener("scroll", handlePointerScroll, { passive: true });
+    return () => window.removeEventListener("scroll", handlePointerScroll);
+  }, [handlePointerScroll, isSplitBilingual, reader.mode]);
+
+  useEffect(() => () => {
+    if (scrollCaptureTimer.current !== null) clearTimeout(scrollCaptureTimer.current);
+  }, [currentPageKey, pageModel]);
 
   // Mirror exact chapter, page, scroll window, and underline cursor to sessionStorage for instant F5 recovery
   useEffect(() => {
@@ -1301,6 +1433,76 @@ export function ReaderScreen() {
     [chapterIndex, jumpToSection]
   );
 
+  useEffect(() => {
+    const target = pendingPointerJumpRef.current;
+    if (!target || !currentChapter || !chapterCount ||
+        Math.min(Math.max(0, target.chapterIndex), chapterCount - 1) !== chapterIndex) return;
+    const paragraph = Math.min(Math.max(0, target.paragraphIndex), Math.max(0, totalChapterParagraphs - 1));
+    const frame = requestAnimationFrame(() => {
+      if (pendingPointerJumpRef.current !== target) return;
+      if (reader.mode === "paginated") {
+        const page = pages.findIndex((items) => items.some(({ idx }) => idx === paragraph));
+        if (page >= 0 && page !== safePageIndex) {
+          setPageIndex(page);
+          return;
+        }
+      } else if (paragraph >= scrollLoadedCount && paragraph < totalChapterParagraphs) {
+        setScrollLoaded({
+          key: currentPageKey,
+          count: Math.min(totalChapterParagraphs, paragraph + 12),
+        });
+        return;
+      }
+
+      const offset = target.characterOffset ?? 0;
+      const words = pageModel.wordLookupInfo;
+      const exactWord = words.findIndex((word) =>
+        word.paraIdx === paragraph && offset >= word.start && offset < word.end
+      );
+      const nearbyWord = exactWord < 0
+        ? words.findIndex((word) => word.paraIdx >= paragraph && (word.paraIdx > paragraph || word.start >= offset))
+        : exactWord;
+      const wordIdx = nearbyWord < 0 ? Math.max(0, words.length - 1) : nearbyWord;
+      const word = words[wordIdx];
+      const characterOffset = exactWord >= 0
+        ? word.start + (graphemes.segment(word.word).containing(offset - word.start)?.index ?? 0)
+        : word?.start ?? 0;
+
+      if (word) {
+        const pane = scrollRef.current;
+        const el = pane?.querySelector(`[data-cursor-word="${wordIdx}"]`);
+        if (el instanceof HTMLElement && pane) {
+          const top = el.getBoundingClientRect().top;
+          if (isOwnScroller(pane)) {
+            pane.scrollTop += top - pane.getBoundingClientRect().top - pane.clientHeight / 3;
+          } else {
+            window.scrollTo({ top: window.scrollY + top - window.innerHeight / 3 });
+          }
+        }
+      }
+      pendingPointerJumpRef.current = null;
+      setCursorState({ pageKey: currentPageKey, wordIdx, characterOffset, anchorWordIdx: null });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    chapterCount, chapterIndex, currentChapter, currentPageKey, pageModel.wordLookupInfo,
+    pages, reader.mode, safePageIndex, scrollLoadedCount, tocOpen, totalChapterParagraphs,
+  ]);
+
+  const openPointer = (pointer: ReadingPointer) => {
+    if (!bookId || !chapterCount) return;
+    selectPointer(bookId, pointer.id);
+    pendingPointerJumpRef.current = pointer;
+    setChapterIndex(Math.min(Math.max(0, pointer.chapterIndex), chapterCount - 1));
+    setTocOpen(false);
+  };
+
+  const changePointerLayout = (patch: { mode?: typeof reader.mode; fontSize?: number }) => {
+    if (patch.mode === reader.mode || patch.fontSize === reader.fontSize) return;
+    pendingPointerJumpRef.current ??= positionRef.current;
+    void updateReaderSettings(patch);
+  };
+
   const moveWordHorizontal = useCallback(
     (delta: -1 | 1, extendSelection = false) => {
       if (pageModel.totalWords === 0) return;
@@ -1440,12 +1642,13 @@ export function ReaderScreen() {
   );
 
   const handleWordClick = useCallback(
-    (wordIdx: number, shiftKey = false) => {
+    (wordIdx: number, shiftKey = false, characterOffset?: number) => {
       preferredXRef.current = null;
       setWordLookup(null);
       setCursorState({
         pageKey: currentPageKey,
         wordIdx,
+        characterOffset,
         anchorWordIdx: shiftKey ? activeAnchorIdx ?? activeWordIdx : null,
       });
     },
@@ -2045,11 +2248,25 @@ export function ReaderScreen() {
   );
   const currentBookmark = pageBookmarks[0];
 
-  const bookPointers = book
-    ? pointers
-        .filter((p) => p.bookId === book.id)
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    : [];
+  const bookPointers = useMemo(() => pointers
+    .filter((pointer) => pointer.bookId === bookId)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [bookId, pointers]);
+  const colors = useMemo(() => pointerColors(bookPointers), [bookPointers]);
+  const marksByParagraph = useMemo(() => {
+    const marks = new Map<number, PointerMark[]>();
+    for (const pointer of bookPointers) {
+      if (pointer.chapterIndex !== chapterIndex) continue;
+      const paragraph = currentChapter?.paragraphs[pointer.paragraphIndex];
+      const color = colors.get(pointer.id);
+      if (!paragraph || !color) continue;
+      const offset = pointer.characterOffset ?? paragraph.search(/\S/);
+      if (offset < 0 || offset >= paragraph.length) continue;
+      const list = marks.get(pointer.paragraphIndex) ?? [];
+      list.push({ name: pointer.name, color, offset });
+      marks.set(pointer.paragraphIndex, list);
+    }
+    return marks;
+  }, [bookPointers, chapterIndex, colors, currentChapter]);
   const activePointerId = book ? getActivePointer(book.id)?.id : undefined;
 
   const handleToggleBookmark = async () => {
@@ -2594,7 +2811,7 @@ export function ReaderScreen() {
                 <button
                   key={m}
                   type="button"
-                  onClick={() => void updateReaderSettings({ mode: m })}
+                  onClick={() => changePointerLayout({ mode: m })}
                   className={cn(
                     "py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer",
                     reader.mode === m
@@ -2653,7 +2870,7 @@ export function ReaderScreen() {
               step={1}
               value={reader.fontSize}
               onChange={(e) =>
-                void updateReaderSettings({ fontSize: Number(e.target.value) })
+                changePointerLayout({ fontSize: Number(e.target.value) })
               }
               className="w-full accent-[#C8643A] cursor-pointer"
             />
@@ -2893,7 +3110,7 @@ export function ReaderScreen() {
             {tocTab === "pointers" && (
               <div className="space-y-2">
                 <p className={cn("text-[11px] leading-relaxed", theme.mutedClass)}>
-                  Con trỏ lưu vị trí đang đọc và đồng bộ giữa các thiết bị. Con trỏ đang chọn tự cập nhật khi bạn lật trang.
+                  Chạm vào một chữ để đặt con trỏ đang dùng. Các con trỏ trên cùng đoạn văn hiện cùng nhau bằng màu riêng.
                 </p>
                 <button
                   type="button"
@@ -2920,6 +3137,10 @@ export function ReaderScreen() {
                         ) + 1
                       : 0;
                   const editing = editingPointerId === ptr.id;
+                  const paragraph = book?.chapters[ptr.chapterIndex]?.paragraphs[ptr.paragraphIndex];
+                  const letterNumber = paragraph && ptr.characterOffset !== undefined
+                    ? Array.from(graphemes.segment(paragraph.slice(0, ptr.characterOffset))).length + 1
+                    : null;
                   return (
                     <div
                       key={ptr.id}
@@ -2935,6 +3156,7 @@ export function ReaderScreen() {
                             "h-4 w-4 shrink-0",
                             isActive ? "text-[#2D6A5B]" : theme.mutedClass
                           )}
+                          style={{ color: colors.get(ptr.id) }}
                         />
                         {editing ? (
                           <input
@@ -3001,11 +3223,7 @@ export function ReaderScreen() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => {
-                          if (!book) return;
-                          selectPointer(book.id, ptr.id);
-                          openBookmark(ptr);
-                        }}
+                        onClick={() => openPointer(ptr)}
                         className="mt-1.5 w-full text-left cursor-pointer max-sm:py-1"
                       >
                         <div className="text-[11px]">
@@ -3014,6 +3232,8 @@ export function ReaderScreen() {
                         <div className={cn("text-[10.5px] mt-0.5", theme.mutedClass)}>
                           Chương {ptr.chapterIndex + 1}
                           {pageNo > 0 && ` · Trang ${pageNo}/${pages.length}`}
+                          {` · Đoạn ${ptr.paragraphIndex + 1}`}
+                          {letterNumber && ` · Ký tự ${letterNumber}`}
                           {` · ${ptr.percentComplete}%`}
                           {ptr.device ? ` · ${ptr.device}` : ""}
                           {` · ${new Date(ptr.updatedAt).toLocaleString("vi-VN", {
@@ -3276,6 +3496,7 @@ export function ReaderScreen() {
                             selectedRange={paraSelectedRange}
                             themeKey={reader.theme}
                             bionicReading={bionicReading}
+                            pointerMarks={marksByParagraph.get(para.paraIdx)}
                             onWordClick={handleWordClick}
                           />
                         </div>
@@ -3474,6 +3695,7 @@ export function ReaderScreen() {
         return (
           <div
             ref={scrollRef}
+            onScroll={handlePointerScroll}
             onClick={handleCanvasClick}
             onMouseUp={handleTextMouseUp}
             className="flex-1 w-full overflow-y-auto px-5 sm:px-10 pt-20 pb-16 flex flex-col items-center"
@@ -3618,6 +3840,7 @@ export function ReaderScreen() {
                         selectedRange={paraSelectedRange}
                         themeKey={reader.theme}
                         bionicReading={bionicReading}
+                        pointerMarks={marksByParagraph.get(para.paraIdx)}
                         onWordClick={handleWordClick}
                       />
                     </div>

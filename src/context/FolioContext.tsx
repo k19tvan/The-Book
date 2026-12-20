@@ -20,11 +20,12 @@ import {
 } from "@/lib/importers";
 import { createId } from "@/lib/utils";
 import { getCachedUser, getToken, syncEnabled } from "@/lib/sync";
+import { pointerColors } from "@/lib/readingPointers";
 
 export type PointerPosition = Pick<
   ReadingPointer,
   "chapterIndex" | "chapterTitle" | "paragraphIndex" | "percentComplete"
->;
+> & { characterOffset: number };
 
 const activePointerKey = (bookId: string) => `folio-active-pointer:${bookId}`;
 
@@ -363,12 +364,19 @@ export function FolioProvider({ children }: { children: React.ReactNode }) {
         updatedAt: now,
         device: deviceLabel(),
       };
+      pointer.color = pointerColors([
+        ...pointersRef.current.filter((item) => item.bookId === bookId),
+        pointer,
+      ]).get(pointer.id);
       commitPointers((prev) => [...prev, pointer]);
-      void db.putPointer(pointer);
+      void db.putPointer(pointer).catch((error) => {
+        console.error("Could not save reading pointer:", error);
+        notify("Không thể lưu con trỏ", "error");
+      });
       setActivePointerId(bookId, pointer.id);
       return pointer;
     },
-    [commitPointers, setActivePointerId]
+    [commitPointers, notify, setActivePointerId]
   );
 
   const recordPointerPosition = useCallback(
@@ -382,6 +390,7 @@ export function FolioProvider({ children }: { children: React.ReactNode }) {
       if (
         active.chapterIndex === pos.chapterIndex &&
         active.paragraphIndex === pos.paragraphIndex &&
+        active.characterOffset === pos.characterOffset &&
         active.percentComplete === pos.percentComplete
       ) {
         return;
@@ -393,10 +402,13 @@ export function FolioProvider({ children }: { children: React.ReactNode }) {
         device: deviceLabel(),
       };
       commitPointers((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-      void db.putPointer(updated);
+      void db.putPointer(updated).catch((error) => {
+        console.error("Could not save reading position:", error);
+        notify("Không thể lưu vị trí đọc", "error");
+      });
       setActivePointerId(bookId, updated.id);
     },
-    [getActivePointer, createPointer, commitPointers, setActivePointerId]
+    [getActivePointer, createPointer, commitPointers, notify, setActivePointerId]
   );
 
   const selectPointer = useCallback(

@@ -75,9 +75,12 @@ export interface ReadingPointer {
   id: string;
   bookId: string;
   name: string;
+  color?: string;
   chapterIndex: number;
   chapterTitle: string;
   paragraphIndex: number;
+  /** UTF-16 offset in the original paragraph (at a grapheme boundary). */
+  characterOffset?: number;
   percentComplete: number;
   createdAt: string;
   updatedAt: string;
