@@ -246,7 +246,7 @@ body {
   content: "";
   position: absolute;
   inset: 0;
-  background: var(--royal-frost-art-tint), url("/winter-landscape.avif") center / cover no-repeat;
+  background: var(--royal-frost-art-tint), url("/winter-landscape.jpg") center / cover no-repeat;
 }
 
 [data-app-theme="warm"] .royal-frost-backdrop {
