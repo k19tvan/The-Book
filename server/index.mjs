@@ -24,6 +24,7 @@ const STORES = new Set([
   "collections",
   "settings",
   "savedTranslations",
+  "pointers",
 ]);
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_FILE_BYTES = 200 * 1024 * 1024;

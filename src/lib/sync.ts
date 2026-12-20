@@ -8,6 +8,7 @@ export type SyncStore =
   | "collections"
   | "settings"
   | "savedTranslations"
+  | "pointers"
   | "bookFiles";
 
 export interface AuthUser {

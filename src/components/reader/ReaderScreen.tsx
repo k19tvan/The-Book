@@ -24,6 +24,10 @@ import {
   StickyNote,
   Undo2,
   ArrowLeftRight,
+  MapPin,
+  Pencil,
+  Plus,
+  Check,
 } from "lucide-react";
 import type {
   BilingualLayout,
@@ -487,6 +491,13 @@ export function ReaderScreen() {
     updateReaderSettings,
     addBookmark,
     removeBookmark,
+    pointers,
+    getActivePointer,
+    recordPointerPosition,
+    createPointer,
+    selectPointer,
+    renamePointer,
+    removePointer,
     saveTranslation,
     removeSavedTranslation,
   } = useFolio();
@@ -520,19 +531,44 @@ export function ReaderScreen() {
     }
   };
 
+  // Opening a book resumes from the active pointer (paragraph based, so it works across screen sizes)
+  const [startPointer] = useState(() =>
+    book && !readSavedPosition() ? getActivePointer(book.id) : null
+  );
+  const pendingBookmarkJumpRef = useRef<{ chapter: number; para: number } | null>(
+    startPointer
+      ? { chapter: startPointer.chapterIndex, para: startPointer.paragraphIndex }
+      : null
+  );
+  const positionRef = useRef<{
+    chapterIndex: number;
+    chapterTitle: string;
+    paragraphIndex: number;
+    percentComplete: number;
+  } | null>(null);
+
   const [chapterIndex, setChapterIndex] = useState(() => {
     if (!book) return 0;
     const saved = readSavedPosition();
-    const raw = saved?.chapterIndex ?? book.progress.chapterIndex ?? 0;
+    const raw =
+      saved?.chapterIndex ??
+      startPointer?.chapterIndex ??
+      book.progress.chapterIndex ??
+      0;
     return Math.min(Math.max(0, raw), Math.max(0, book.chapters.length - 1));
   });
   const [pageIndex, setPageIndex] = useState(() => {
     const saved = readSavedPosition();
+    if (startPointer && !saved) return 0;
     return Math.max(0, saved?.pageIndex ?? book?.progress.pageIndex ?? 0);
   });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
-  const [tocTab, setTocTab] = useState<"contents" | "bookmarks">("contents");
+  const [tocTab, setTocTab] = useState<"contents" | "bookmarks" | "pointers">(
+    "contents"
+  );
+  const [editingPointerId, setEditingPointerId] = useState<string | null>(null);
+  const [editingPointerName, setEditingPointerName] = useState("");
   const [typographyOpen, setTypographyOpen] = useState(false);
   const [bilingualMenuOpen, setBilingualMenuOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -1081,12 +1117,23 @@ export function ReaderScreen() {
         ? pages[safePageIndex]?.[0]?.idx ?? 0
         : 0;
 
+    // Wait for the pending jump to the pointer so the saved position isn't overwritten
+    if (pendingBookmarkJumpRef.current) return;
+
     void updateBookProgress(book.id, {
       chapterIndex,
       pageIndex: safePageIndex,
       paragraphIndex: firstParaOnPage,
       percentComplete,
     });
+    const position = {
+      chapterIndex,
+      chapterTitle: currentChapter.title,
+      paragraphIndex: firstParaOnPage,
+      percentComplete,
+    };
+    positionRef.current = position;
+    recordPointerPosition(book.id, position);
   }, [book?.id, chapterIndex, safePageIndex, pages.length, reader.mode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Mirror exact chapter, page, scroll window, and underline cursor to sessionStorage for instant F5 recovery
@@ -1227,10 +1274,6 @@ export function ReaderScreen() {
       else goPrevPage();
     },
     [reader.mode, goNextPage, goPrevPage]
-  );
-
-  const pendingBookmarkJumpRef = useRef<{ chapter: number; para: number } | null>(
-    null
   );
 
   // Cross-chapter bookmark jumps wait until the target chapter's pages exist
@@ -2002,6 +2045,13 @@ export function ReaderScreen() {
   );
   const currentBookmark = pageBookmarks[0];
 
+  const bookPointers = book
+    ? pointers
+        .filter((p) => p.bookId === book.id)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    : [];
+  const activePointerId = book ? getActivePointer(book.id)?.id : undefined;
+
   const handleToggleBookmark = async () => {
     if (!book || !currentChapter) return;
     if (currentBookmark) {
@@ -2708,6 +2758,7 @@ export function ReaderScreen() {
               [
                 { id: "contents", label: "Mục lục", count: book.chapters.length },
                 { id: "bookmarks", label: "Dấu trang", count: bookBookmarks.length },
+                { id: "pointers", label: "Con trỏ", count: bookPointers.length },
               ] as const
             ).map((tab) => (
               <button
@@ -2838,6 +2889,149 @@ export function ReaderScreen() {
                   </div>
                 ))
               ))}
+
+            {tocTab === "pointers" && (
+              <div className="space-y-2">
+                <p className={cn("text-[11px] leading-relaxed", theme.mutedClass)}>
+                  Con trỏ lưu vị trí đang đọc và đồng bộ giữa các thiết bị. Con trỏ đang chọn tự cập nhật khi bạn lật trang.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!book || !positionRef.current) return;
+                    createPointer(
+                      book.id,
+                      `Con trỏ ${bookPointers.length + 1}`,
+                      positionRef.current
+                    );
+                    notify("Đã tạo con trỏ mới tại trang này");
+                  }}
+                  className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-medium bg-[#2D6A5B] text-white cursor-pointer"
+                >
+                  <Plus className="h-4 w-4" />
+                  Tạo con trỏ mới tại đây
+                </button>
+                {bookPointers.map((ptr) => {
+                  const isActive = ptr.id === activePointerId;
+                  const pageNo =
+                    reader.mode === "paginated" && ptr.chapterIndex === chapterIndex
+                      ? pages.findIndex((pg) =>
+                          pg.some((item) => item.idx === ptr.paragraphIndex)
+                        ) + 1
+                      : 0;
+                  const editing = editingPointerId === ptr.id;
+                  return (
+                    <div
+                      key={ptr.id}
+                      className={cn(
+                        "p-3 rounded-xl border",
+                        theme.popoverSubtleClass,
+                        isActive ? "border-[#2D6A5B]" : theme.borderClass
+                      )}
+                    >
+                      <div className="flex items-center gap-2">
+                        <MapPin
+                          className={cn(
+                            "h-4 w-4 shrink-0",
+                            isActive ? "text-[#2D6A5B]" : theme.mutedClass
+                          )}
+                        />
+                        {editing ? (
+                          <input
+                            autoFocus
+                            value={editingPointerName}
+                            onChange={(e) => setEditingPointerName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                renamePointer(ptr.id, editingPointerName);
+                                setEditingPointerId(null);
+                              }
+                              if (e.key === "Escape") setEditingPointerId(null);
+                            }}
+                            className="flex-1 min-w-0 px-2 py-1 rounded-md border text-xs bg-transparent"
+                          />
+                        ) : (
+                          <span className="flex-1 min-w-0 truncate text-xs font-medium">
+                            {ptr.name}
+                            {isActive && (
+                              <span className="ml-1.5 text-[10px] text-[#2D6A5B]">
+                                (đang dùng)
+                              </span>
+                            )}
+                          </span>
+                        )}
+                        {editing ? (
+                          <button
+                            type="button"
+                            aria-label="Lưu tên"
+                            onClick={() => {
+                              renamePointer(ptr.id, editingPointerName);
+                              setEditingPointerId(null);
+                            }}
+                            className="p-1 max-sm:p-2.5 cursor-pointer"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label="Đổi tên con trỏ"
+                            onClick={() => {
+                              setEditingPointerId(ptr.id);
+                              setEditingPointerName(ptr.name);
+                            }}
+                            className={cn("p-1 max-sm:p-2.5 cursor-pointer", theme.mutedClass)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        {bookPointers.length > 1 && (
+                          <button
+                            type="button"
+                            aria-label="Xoá con trỏ"
+                            onClick={() => removePointer(ptr.id)}
+                            className={cn(
+                              "p-1 max-sm:p-2.5 hover:text-[#C14D3F] cursor-pointer",
+                              theme.mutedClass
+                            )}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!book) return;
+                          selectPointer(book.id, ptr.id);
+                          openBookmark(ptr);
+                        }}
+                        className="mt-1.5 w-full text-left cursor-pointer max-sm:py-1"
+                      >
+                        <div className="text-[11px]">
+                          {ptr.chapterTitle || book?.chapters[ptr.chapterIndex]?.title}
+                        </div>
+                        <div className={cn("text-[10.5px] mt-0.5", theme.mutedClass)}>
+                          Chương {ptr.chapterIndex + 1}
+                          {pageNo > 0 && ` · Trang ${pageNo}/${pages.length}`}
+                          {` · ${ptr.percentComplete}%`}
+                          {ptr.device ? ` · ${ptr.device}` : ""}
+                          {` · ${new Date(ptr.updatedAt).toLocaleString("vi-VN", {
+                            day: "2-digit",
+                            month: "2-digit",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}`}
+                        </div>
+                        <div className="text-[10.5px] mt-1 text-[#2D6A5B]">
+                          {isActive ? "Đi tới vị trí con trỏ" : "Chuyển sang con trỏ này"}
+                        </div>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </aside>
       )}

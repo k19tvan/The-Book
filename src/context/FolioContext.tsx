@@ -1,12 +1,13 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type {
   AppSettings,
   Book,
   Bookmark,
   NavScreen,
   ReaderSettings,
+  ReadingPointer,
   ReadingProgress,
   SavedTranslation,
 } from "@/types";
@@ -18,6 +19,21 @@ import {
   parseEpubArrayBuffer,
 } from "@/lib/importers";
 import { createId } from "@/lib/utils";
+import { getCachedUser, getToken, syncEnabled } from "@/lib/sync";
+
+export type PointerPosition = Pick<
+  ReadingPointer,
+  "chapterIndex" | "chapterTitle" | "paragraphIndex" | "percentComplete"
+>;
+
+const activePointerKey = (bookId: string) => `folio-active-pointer:${bookId}`;
+
+function deviceLabel(): string {
+  if (typeof navigator === "undefined") return "";
+  return /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)
+    ? "Điện thoại"
+    : "Máy tính";
+}
 
 interface ToastMessage {
   id: string;
@@ -35,6 +51,14 @@ interface FolioContextValue {
   books: Book[];
   bookmarks: Bookmark[];
   savedTranslations: SavedTranslation[];
+  pointers: ReadingPointer[];
+  /** Pointer this device is currently reading with (falls back to the most recently updated one). */
+  getActivePointer: (bookId: string) => ReadingPointer | null;
+  recordPointerPosition: (bookId: string, pos: PointerPosition) => void;
+  createPointer: (bookId: string, name: string, pos: PointerPosition) => ReadingPointer;
+  selectPointer: (bookId: string, pointerId: string) => void;
+  renamePointer: (pointerId: string, name: string) => void;
+  removePointer: (pointerId: string) => void;
   settings: AppSettings;
   toasts: ToastMessage[];
   notify: (text: string, tone?: ToastMessage["tone"]) => void;
@@ -127,6 +151,18 @@ export function FolioProvider({ children }: { children: React.ReactNode }) {
   const [books, setBooks] = useState<Book[]>([]);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [savedTranslations, setSavedTranslations] = useState<SavedTranslation[]>([]);
+  const [pointers, setPointers] = useState<ReadingPointer[]>([]);
+  const pointersRef = useRef<ReadingPointer[]>([]);
+  const [, setActiveTick] = useState(0);
+
+  const commitPointers = useCallback(
+    (updater: (prev: ReadingPointer[]) => ReadingPointer[]) => {
+      const next = updater(pointersRef.current);
+      pointersRef.current = next;
+      setPointers(next);
+    },
+    []
+  );
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -148,6 +184,8 @@ export function FolioProvider({ children }: { children: React.ReactNode }) {
         if (!mounted) return;
         setBooks(data.books);
         setBookmarks(data.bookmarks);
+        pointersRef.current = data.pointers;
+        setPointers(data.pointers);
         setSavedTranslations(
           [...data.savedTranslations].sort(
             (a, b) =>
@@ -279,14 +317,146 @@ export function FolioProvider({ children }: { children: React.ReactNode }) {
       setBooks((prev) => prev.filter((b) => b.id !== bookId));
       setBookmarks((prev) => prev.filter((bm) => bm.bookId !== bookId));
       setSavedTranslations((prev) => prev.filter((st) => st.bookId !== bookId));
+      commitPointers((prev) => prev.filter((p) => p.bookId !== bookId));
       if (activeBookId === bookId) {
         setActiveBookId(null);
         if (screen === "reader") setScreen("library");
       }
       notify("Đã xoá sách khỏi thư viện");
     },
-    [activeBookId, screen, notify]
+    [activeBookId, screen, notify, commitPointers]
   );
+
+  const setActivePointerId = useCallback((bookId: string, id: string) => {
+    try {
+      window.localStorage.setItem(activePointerKey(bookId), id);
+    } catch {
+      /* ignore */
+    }
+    setActiveTick((n) => n + 1);
+  }, []);
+
+  const getActivePointer = useCallback((bookId: string) => {
+    const list = pointersRef.current.filter((p) => p.bookId === bookId);
+    if (list.length === 0) return null;
+    let id: string | null = null;
+    try {
+      id = window.localStorage.getItem(activePointerKey(bookId));
+    } catch {
+      /* ignore */
+    }
+    return (
+      list.find((p) => p.id === id) ??
+      [...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+    );
+  }, []);
+
+  const createPointer = useCallback(
+    (bookId: string, name: string, pos: PointerPosition) => {
+      const now = new Date().toISOString();
+      const pointer: ReadingPointer = {
+        id: createId("ptr"),
+        bookId,
+        name: name.trim() || "Con trỏ mới",
+        ...pos,
+        createdAt: now,
+        updatedAt: now,
+        device: deviceLabel(),
+      };
+      commitPointers((prev) => [...prev, pointer]);
+      void db.putPointer(pointer);
+      setActivePointerId(bookId, pointer.id);
+      return pointer;
+    },
+    [commitPointers, setActivePointerId]
+  );
+
+  const recordPointerPosition = useCallback(
+    (bookId: string, pos: PointerPosition) => {
+      const active = getActivePointer(bookId);
+      if (!active) {
+        const hasAny = pointersRef.current.some((p) => p.bookId === bookId);
+        if (!hasAny) createPointer(bookId, "Con trỏ chính", pos);
+        return;
+      }
+      if (
+        active.chapterIndex === pos.chapterIndex &&
+        active.paragraphIndex === pos.paragraphIndex &&
+        active.percentComplete === pos.percentComplete
+      ) {
+        return;
+      }
+      const updated: ReadingPointer = {
+        ...active,
+        ...pos,
+        updatedAt: new Date().toISOString(),
+        device: deviceLabel(),
+      };
+      commitPointers((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      void db.putPointer(updated);
+      setActivePointerId(bookId, updated.id);
+    },
+    [getActivePointer, createPointer, commitPointers, setActivePointerId]
+  );
+
+  const selectPointer = useCallback(
+    (bookId: string, pointerId: string) => setActivePointerId(bookId, pointerId),
+    [setActivePointerId]
+  );
+
+  const renamePointer = useCallback(
+    (pointerId: string, name: string) => {
+      const target = pointersRef.current.find((p) => p.id === pointerId);
+      if (!target) return;
+      const updated = { ...target, name: name.trim() || target.name };
+      commitPointers((prev) => prev.map((p) => (p.id === pointerId ? updated : p)));
+      void db.putPointer(updated);
+    },
+    [commitPointers]
+  );
+
+  const removePointer = useCallback(
+    (pointerId: string) => {
+      const target = pointersRef.current.find((p) => p.id === pointerId);
+      if (!target) return;
+      if (pointersRef.current.filter((p) => p.bookId === target.bookId).length <= 1) {
+        return;
+      }
+      commitPointers((prev) => prev.filter((p) => p.id !== pointerId));
+      void db.deletePointerRecord(pointerId);
+      setActiveTick((n) => n + 1);
+    },
+    [commitPointers]
+  );
+
+  // Pull changes made on other devices whenever this tab becomes visible again
+  useEffect(() => {
+    if (!syncEnabled) return;
+    let busy = false;
+    const refresh = async () => {
+      const user = getCachedUser();
+      if (busy || document.visibilityState !== "visible" || !user || !getToken()) return;
+      busy = true;
+      try {
+        await db.syncNow(user.id);
+        const data = await db.loadAllData();
+        pointersRef.current = data.pointers;
+        setPointers(data.pointers);
+        setBookmarks(data.bookmarks);
+        setActiveTick((n) => n + 1);
+      } catch {
+        /* offline: keep local state */
+      } finally {
+        busy = false;
+      }
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
 
   const updateBookProgress = useCallback(
     async (bookId: string, patch: Partial<ReadingProgress>) => {
@@ -389,6 +559,13 @@ export function FolioProvider({ children }: { children: React.ReactNode }) {
         books,
         bookmarks,
         savedTranslations,
+        pointers,
+        getActivePointer,
+        recordPointerPosition,
+        createPointer,
+        selectPointer,
+        renamePointer,
+        removePointer,
         settings,
         toasts,
         notify,

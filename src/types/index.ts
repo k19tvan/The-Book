@@ -71,6 +71,19 @@ export interface ReadingProgress {
   timeSpentSeconds: number;
 }
 
+export interface ReadingPointer {
+  id: string;
+  bookId: string;
+  name: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  paragraphIndex: number;
+  percentComplete: number;
+  createdAt: string;
+  updatedAt: string;
+  device?: string;
+}
+
 export interface BookCoverStyle {
   background: string;
   accent: string;

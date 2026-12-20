@@ -10,6 +10,7 @@ import type {
   Highlight,
   ReadingSession,
   SavedTranslation,
+  ReadingPointer,
 } from "@/types";
 import {
   DEFAULT_SETTINGS,
@@ -85,10 +86,15 @@ interface FolioDBSchema extends DBSchema {
     value: SavedTranslation;
     indexes: { "by-book": string };
   };
+  pointers: {
+    key: string;
+    value: ReadingPointer;
+    indexes: { "by-book": string };
+  };
 }
 
 const DB_NAME = "folio-reading-studio";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 let dbPromise: Promise<IDBPDatabase<FolioDBSchema>> | null = null;
 
@@ -137,6 +143,10 @@ function getDB(): Promise<IDBPDatabase<FolioDBSchema>> {
           });
           store.createIndex("by-book", "bookId");
         }
+        if (!db.objectStoreNames.contains("pointers")) {
+          const store = db.createObjectStore("pointers", { keyPath: "id" });
+          store.createIndex("by-book", "bookId");
+        }
       },
     });
   }
@@ -153,6 +163,7 @@ export interface HydratedStore {
   collections: Collection[];
   settings: AppSettings;
   savedTranslations: SavedTranslation[];
+  pointers: ReadingPointer[];
 }
 
 async function seedIfEmpty(db: IDBPDatabase<FolioDBSchema>): Promise<void> {
@@ -199,6 +210,7 @@ export async function loadAllData(): Promise<HydratedStore> {
     collections,
     settings,
     savedTranslations,
+    pointers,
   ] = await Promise.all([
     db.getAll("books"),
     db.getAll("highlights"),
@@ -209,6 +221,7 @@ export async function loadAllData(): Promise<HydratedStore> {
     db.getAll("collections"),
     db.get("settings", "app-settings"),
     db.getAll("savedTranslations"),
+    db.getAll("pointers"),
   ]);
 
   let resolvedSettings = settings ?? DEFAULT_SETTINGS;
@@ -239,7 +252,20 @@ export async function loadAllData(): Promise<HydratedStore> {
     collections,
     settings: resolvedSettings,
     savedTranslations,
+    pointers,
   };
+}
+
+export async function putPointer(p: ReadingPointer): Promise<void> {
+  const db = await getDB();
+  await db.put("pointers", p);
+  queueOp("pointers", p.id, "put");
+}
+
+export async function deletePointerRecord(id: string): Promise<void> {
+  const db = await getDB();
+  await db.delete("pointers", id);
+  queueOp("pointers", id, "del");
 }
 
 export async function putBook(book: Book): Promise<void> {
@@ -258,6 +284,7 @@ export async function deleteBookRecord(bookId: string): Promise<void> {
       "bookmarks",
       "flashcards",
       "savedTranslations",
+      "pointers",
     ],
     "readwrite"
   );
@@ -292,6 +319,13 @@ export async function deleteBookRecord(bookId: string): Promise<void> {
     .getAllKeys(bookId);
   for (const k of stKeys) await tx.objectStore("savedTranslations").delete(k);
   stKeys.forEach((k) => removed.push(["savedTranslations", k]));
+
+  const ptKeys = await tx
+    .objectStore("pointers")
+    .index("by-book")
+    .getAllKeys(bookId);
+  for (const k of ptKeys) await tx.objectStore("pointers").delete(k);
+  ptKeys.forEach((k) => removed.push(["pointers", k]));
 
   await tx.done;
   removed.forEach(([store, id]) => queueOp(store, id, "del"));
@@ -423,6 +457,7 @@ export async function resetToSampleData(): Promise<HydratedStore> {
     "collections",
     "settings",
     "savedTranslations",
+    "pointers",
   ] as const;
   const tx = db.transaction([...stores], "readwrite");
   await Promise.all(stores.map((s) => tx.objectStore(s).clear()));
@@ -477,6 +512,7 @@ const DOC_STORES = [
   "collections",
   "settings",
   "savedTranslations",
+  "pointers",
 ] as const;
 
 const OWNER_KEY = "folio-sync-owner";
