@@ -27,23 +27,15 @@ export function AppShell({
   const { screen, setScreen, toasts, settings, updateSettings } = useFolio();
   const appTheme: AppTheme = settings.appTheme ?? "light";
   const snowMode = settings.snowMode ?? true;
+  const isReader = screen === "reader";
 
   useEffect(() => {
     document.documentElement.setAttribute("data-app-theme", appTheme);
   }, [appTheme]);
 
-  // Full-bleed distraction-free reader
-  if (screen === "reader") {
-    return (
-      <div className="min-h-dvh w-full relative">
-        {children}
-        <ToastStack toasts={toasts} />
-      </div>
-    );
-  }
-
   return (
     <div
+      data-folio-shell
       data-royal-frost={snowMode ? "true" : undefined}
       className={cn(
         "min-h-dvh flex flex-col text-[var(--folio-text)] transition-colors duration-300 relative isolate",
@@ -61,8 +53,8 @@ export function AppShell({
         </>
       )}
 
-      {/* Minimalist Top Bar */}
       <header
+        hidden={isReader}
         className={cn(
           "sticky top-0 z-30 h-14 border-b border-[var(--folio-border)] backdrop-blur-md transition-colors",
           snowMode
@@ -155,12 +147,17 @@ export function AppShell({
         </div>
       </header>
 
-      {/* Main Content strictly ABOVE the snowfall canvas */}
-      <main className="relative z-10 flex-1 min-w-0">
-        <div className="mx-auto max-w-[1440px] px-5 sm:px-8 lg:px-10 py-6 lg:py-8 animate-folio-in">
+      {isReader ? (
+        <div className="relative z-10 flex-1 min-w-0">
           {children}
         </div>
-      </main>
+      ) : (
+        <main className="relative z-10 flex-1 min-w-0">
+          <div className="mx-auto max-w-[1440px] px-5 sm:px-8 lg:px-10 py-6 lg:py-8 animate-folio-in">
+            {children}
+          </div>
+        </main>
+      )}
 
       <ToastStack toasts={toasts} />
     </div>

@@ -102,7 +102,7 @@ const THEME_STYLES: Record<
   paper: {
     label: "Giấy ấm",
     bgClass: "paper-texture",
-    rightPaneClass: "bg-[#EAE0CE]/85",
+    rightPaneClass: "bg-[#EAE0CE]",
     textClass: "text-[#2A251D]",
     trTextClass: "text-[#3D362B]",
     mutedClass: "text-[#7B7160]",
@@ -321,10 +321,13 @@ const FONT_CLASS_MAP: Record<FontFamily, string> = {
 };
 
 const MARGIN_WIDTH_MAP: Record<MarginWidth, string> = {
-  narrow: "max-w-[540px]",
-  medium: "max-w-[660px]",
-  wide: "max-w-[800px]",
+  narrow: "max-w-[620px]",
+  medium: "max-w-[740px]",
+  wide: "max-w-[880px]",
 };
+
+const READER_SHEET_CLASS =
+  "mx-auto w-full rounded-md border shadow-[0_12px_30px_-14px_rgba(0,0,0,0.42)]";
 
 interface ActiveSelection {
   text: string;
@@ -1692,7 +1695,8 @@ export function ReaderScreen() {
   const toggleFullscreen = useCallback(async () => {
     try {
       if (!document.fullscreenElement && containerRef.current) {
-        await containerRef.current.requestFullscreen();
+        const reader = containerRef.current;
+        await (reader.closest("[data-folio-shell]") ?? reader).requestFullscreen();
       } else if (document.fullscreenElement) {
         await document.exitFullscreen();
       }
@@ -1700,6 +1704,13 @@ export function ReaderScreen() {
       // ignore fullscreen denial
     }
   }, []);
+
+  const returnToLibrary = () => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch((error) => console.warn("Could not exit fullscreen:", error));
+    }
+    setScreen("library");
+  };
 
   const toggleBilingual = useCallback(() => {
     void updateReaderSettings({ bilingualEnabled: !bilingualEnabled });
@@ -2342,7 +2353,7 @@ export function ReaderScreen() {
 
   if (!book || !currentChapter) {
     return (
-      <div className="min-h-dvh flex flex-col items-center justify-center bg-[var(--folio-bg)] text-[var(--folio-text)] p-8 text-center">
+      <div className="min-h-dvh flex flex-col items-center justify-center text-[var(--folio-text)] p-8 text-center">
         <BookOpen className="h-10 w-10 text-[var(--folio-accent)] mb-3" />
         <h2 className="font-serif text-xl font-medium">
           Chưa mở cuốn sách nào
@@ -2350,7 +2361,7 @@ export function ReaderScreen() {
         <p className="text-sm text-[var(--folio-text-muted)] mt-1 mb-5">
           Chọn một cuốn sách trong thư viện hoặc nhập file EPUB (.epub).
         </p>
-        <Button onClick={() => setScreen("library")}>Mở Thư viện</Button>
+        <Button onClick={returnToLibrary}>Mở Thư viện</Button>
       </div>
     );
   }
@@ -2365,7 +2376,6 @@ export function ReaderScreen() {
       className={cn(
         "w-full relative flex flex-col transition-colors duration-300",
         isSplitBilingual ? "h-dvh overflow-hidden" : "min-h-dvh",
-        theme.bgClass,
         theme.textClass
       )}
     >
@@ -2380,7 +2390,7 @@ export function ReaderScreen() {
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
-            onClick={() => setScreen("library")}
+            onClick={returnToLibrary}
             className={cn(
               "inline-flex items-center gap-1.5 px-2.5 py-1.5 max-sm:min-h-9 rounded-xl text-xs font-medium transition-colors cursor-pointer",
               theme.isDark ? "hover:bg-white/10" : "hover:bg-black/5"
@@ -3337,23 +3347,24 @@ export function ReaderScreen() {
           return (
             <div
               className={cn(
-                "flex-1 min-h-0 w-full grid grid-cols-1",
+                "flex-1 min-h-0 w-full grid grid-cols-1 grid-rows-2 md:grid-rows-1",
                 SPLIT_GRID_MAP[splitRatio]
               )}
             >
               {/* LEFT PANE: Original Text with Underline Cursor & Bionic Support */}
               <div
                 ref={scrollRef}
+                onScroll={handlePointerScroll}
                 onClick={handleCanvasClick}
                 onMouseUp={handleTextMouseUp}
-                className={cn(
-                  "h-full overflow-y-auto px-6 sm:px-10 lg:px-14 pt-20 pb-16 border-b md:border-b-0 md:border-r",
-                  theme.borderClass
-                )}
+                className="min-h-0 min-w-0 overflow-y-auto px-2 sm:px-5 lg:px-8 pt-[4.5rem] pb-2 md:pb-14"
               >
                 <article
                   className={cn(
-                    "w-full max-w-[660px] mx-auto transition-all duration-200",
+                    READER_SHEET_CLASS,
+                    "max-w-[724px] px-3 py-5 sm:px-8 sm:py-7",
+                    theme.bgClass,
+                    theme.borderClass,
                     FONT_CLASS_MAP[reader.fontFamily]
                   )}
                 >
@@ -3529,14 +3540,14 @@ export function ReaderScreen() {
               <div
                 ref={rightScrollRef}
                 onClick={handleCanvasClick}
-                className={cn(
-                  "h-full overflow-y-auto px-6 sm:px-10 lg:px-14 pt-20 pb-16 shadow-[inset_10px_0_18px_-14px_rgba(0,0,0,0.18)]",
-                  theme.rightPaneClass
-                )}
+                className="min-h-0 min-w-0 overflow-y-auto px-2 sm:px-5 lg:px-8 pt-2 md:pt-[4.5rem] pb-14"
               >
                 <article
                   className={cn(
-                    "w-full max-w-[660px] mx-auto transition-all duration-200",
+                    READER_SHEET_CLASS,
+                    "max-w-[724px] px-3 py-5 sm:px-8 sm:py-7",
+                    theme.rightPaneClass,
+                    theme.borderClass,
                     FONT_CLASS_MAP[reader.fontFamily]
                   )}
                 >
@@ -3695,16 +3706,18 @@ export function ReaderScreen() {
         return (
           <div
             ref={scrollRef}
-            onScroll={handlePointerScroll}
             onClick={handleCanvasClick}
             onMouseUp={handleTextMouseUp}
-            className="flex-1 w-full overflow-y-auto px-5 sm:px-10 pt-20 pb-16 flex flex-col items-center"
+            className="flex-1 w-full overflow-y-auto px-2 sm:px-8 pt-[4.5rem] pb-14"
           >
             <article
               className={cn(
-                "w-full mx-auto transition-all duration-200",
+                READER_SHEET_CLASS,
+                "min-h-[calc(100dvh-8rem)] px-3 py-6 sm:px-10 sm:py-9",
                 MARGIN_WIDTH_MAP[reader.marginWidth],
-                FONT_CLASS_MAP[reader.fontFamily]
+                FONT_CLASS_MAP[reader.fontFamily],
+                theme.bgClass,
+                theme.borderClass
               )}
             >
               {(reader.mode === "scroll" || safePageIndex === 0) && (
