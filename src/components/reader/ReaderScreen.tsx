@@ -63,8 +63,7 @@ const THEME_STYLES: Record<
   ReaderTheme,
   {
     label: string;
-    bgClass: string;
-    rightPaneClass: string;
+    translatedSheetColor: string;
     textClass: string;
     trTextClass: string;
     mutedClass: string;
@@ -82,8 +81,7 @@ const THEME_STYLES: Record<
 > = {
   light: {
     label: "Ivory",
-    bgClass: "bg-[#FAF8F4]",
-    rightPaneClass: "bg-[#F1EDE4]",
+    translatedSheetColor: "#F1EDE4",
     textClass: "text-[#1F1E1A]",
     trTextClass: "text-[#35332E]",
     mutedClass: "text-[#747067]",
@@ -101,8 +99,7 @@ const THEME_STYLES: Record<
   },
   paper: {
     label: "Giấy ấm",
-    bgClass: "paper-texture",
-    rightPaneClass: "bg-[#EAE0CE]",
+    translatedSheetColor: "#EAE0CE",
     textClass: "text-[#2A251D]",
     trTextClass: "text-[#3D362B]",
     mutedClass: "text-[#7B7160]",
@@ -120,8 +117,7 @@ const THEME_STYLES: Record<
   },
   sepia: {
     label: "Hổ phách",
-    bgClass: "bg-[#EADCC3]",
-    rightPaneClass: "bg-[#E0CFAF]",
+    translatedSheetColor: "#E0CFAF",
     textClass: "text-[#35281A]",
     trTextClass: "text-[#463624]",
     mutedClass: "text-[#7B664D]",
@@ -139,8 +135,7 @@ const THEME_STYLES: Record<
   },
   dusk: {
     label: "Chiều tà",
-    bgClass: "bg-[#1D2330]",
-    rightPaneClass: "bg-[#161B26]",
+    translatedSheetColor: "#161B26",
     textClass: "text-[#E6EBF5]",
     trTextClass: "text-[#C7D0E2]",
     mutedClass: "text-[#8B97B0]",
@@ -158,8 +153,7 @@ const THEME_STYLES: Record<
   },
   dark: {
     label: "Đêm sâu",
-    bgClass: "bg-[#15181A]",
-    rightPaneClass: "bg-[#1C2023]",
+    translatedSheetColor: "#1C2023",
     textClass: "text-[#E8E5DD]",
     trTextClass: "text-[#C7C4BC]",
     mutedClass: "text-[#929089]",
@@ -327,7 +321,9 @@ const MARGIN_WIDTH_MAP: Record<MarginWidth, string> = {
 };
 
 const READER_SHEET_CLASS =
-  "mx-auto w-full rounded-md border shadow-[0_12px_30px_-14px_rgba(0,0,0,0.42)]";
+  "reader-sheet mx-auto w-full rounded-md border shadow-[0_12px_30px_-14px_rgba(0,0,0,0.42)]";
+
+type ReaderSheetStyle = React.CSSProperties & { "--reader-sheet-color": string };
 
 interface ActiveSelection {
   text: string;
@@ -602,6 +598,8 @@ export function ReaderScreen() {
   const book = activeBook ?? books[0] ?? null;
   const reader = settings.reader;
   const theme = THEME_STYLES[reader.theme] ?? THEME_STYLES.light;
+  const sheetStyle: ReaderSheetStyle = { "--reader-sheet-color": theme.swatch };
+  const translatedSheetStyle: ReaderSheetStyle = { "--reader-sheet-color": theme.translatedSheetColor };
   const bilingualEnabled = Boolean(reader.bilingualEnabled);
   const bilingualLayout: BilingualLayout =
     reader.bilingualLayout ?? "side-by-side";
@@ -3360,10 +3358,11 @@ export function ReaderScreen() {
                 className="min-h-0 min-w-0 overflow-y-auto px-2 sm:px-5 lg:px-8 pt-[4.5rem] pb-2 md:pb-14"
               >
                 <article
+                  style={sheetStyle}
                   className={cn(
                     READER_SHEET_CLASS,
                     "max-w-[724px] px-3 py-5 sm:px-8 sm:py-7",
-                    theme.bgClass,
+                    reader.theme === "paper" && "paper-texture",
                     theme.borderClass,
                     FONT_CLASS_MAP[reader.fontFamily]
                   )}
@@ -3543,10 +3542,10 @@ export function ReaderScreen() {
                 className="min-h-0 min-w-0 overflow-y-auto px-2 sm:px-5 lg:px-8 pt-2 md:pt-[4.5rem] pb-14"
               >
                 <article
+                  style={translatedSheetStyle}
                   className={cn(
                     READER_SHEET_CLASS,
                     "max-w-[724px] px-3 py-5 sm:px-8 sm:py-7",
-                    theme.rightPaneClass,
                     theme.borderClass,
                     FONT_CLASS_MAP[reader.fontFamily]
                   )}
@@ -3711,12 +3710,13 @@ export function ReaderScreen() {
             className="flex-1 w-full overflow-y-auto px-2 sm:px-8 pt-[4.5rem] pb-14"
           >
             <article
+              style={sheetStyle}
               className={cn(
                 READER_SHEET_CLASS,
                 "min-h-[calc(100dvh-8rem)] px-3 py-6 sm:px-10 sm:py-9",
                 MARGIN_WIDTH_MAP[reader.marginWidth],
                 FONT_CLASS_MAP[reader.fontFamily],
-                theme.bgClass,
+                reader.theme === "paper" && "paper-texture",
                 theme.borderClass
               )}
             >

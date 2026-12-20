@@ -101,8 +101,11 @@ body {
   font-family: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
 }
 
+.reader-sheet {
+  background-color: var(--reader-sheet-color);
+}
+
 .paper-texture {
-  background-color: #F4ECE0;
   background-image: radial-gradient(
       rgba(133, 114, 82, 0.06) 1px,
       transparent 0
@@ -247,6 +250,11 @@ body {
   position: absolute;
   inset: 0;
   background: var(--royal-frost-art-tint), url("/winter-landscape.jpg") center / cover no-repeat;
+}
+
+[data-royal-frost="true"] .reader-sheet {
+  background-color: color-mix(in srgb, var(--reader-sheet-color) 88%, transparent);
+  backdrop-filter: blur(4px);
 }
 
 [data-app-theme="warm"] .royal-frost-backdrop {
