@@ -225,6 +225,7 @@ body {
 }
 
 .royal-frost-backdrop {
+  --royal-frost-art-tint: linear-gradient(180deg, #f4f8fcde, #dceaf373 58%, #b8cee433);
   background-color: #D2E1F0;
   background-image:
     radial-gradient(ellipse 80% 55% at 14% 0%, rgba(255, 255, 255, 0.78) 0%, transparent 62%),
@@ -241,7 +242,15 @@ body {
     linear-gradient(155deg, #DBE8F5 0%, #CEE0F0 46%, #BED3E8 100%);
 }
 
+.royal-frost-backdrop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--royal-frost-art-tint), url("/winter-landscape.avif") center / cover no-repeat;
+}
+
 [data-app-theme="warm"] .royal-frost-backdrop {
+  --royal-frost-art-tint: linear-gradient(180deg, #f8f2e7e0, #e8dfd178 58%, #bfab8d38);
   background-color: #D7DEE8;
   background-image:
     radial-gradient(ellipse 78% 54% at 16% 0%, rgba(255, 253, 248, 0.78) 0%, transparent 62%),
@@ -258,6 +267,7 @@ body {
 }
 
 [data-app-theme="dark"] .royal-frost-backdrop {
+  --royal-frost-art-tint: linear-gradient(180deg, #091323e8, #0b1c34ad 58%, #060d1973);
   background-color: #091322;
   background-image:
     radial-gradient(ellipse 78% 52% at 18% 0%, rgba(112, 174, 240, 0.2) 0%, transparent 62%),
